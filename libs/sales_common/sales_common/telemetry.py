@@ -16,8 +16,13 @@ Span sources:
 * the gateway's ``chat_turn`` root span and suggestion generation
 
 Propagation: the gateway's A2A httpx client injects ``traceparent`` and
-``baggage`` (:func:`inject_trace_headers`); services extract them in
-:class:`TraceContextMiddleware`. The baggage carries only the conversation's
+``baggage`` plus private copies ``x-csa-traceparent`` / ``x-csa-tracestate`` /
+``x-csa-baggage`` (:func:`inject_trace_headers`); services extract **only** the
+private copies in :class:`TraceContextMiddleware`. Cloud Run's front end adds or
+rewrites ``traceparent`` on every request (usually marked unsampled), so trusting
+it would drop spans and detach agents from the gateway's trace. For the same
+reason the sampler records spans whatever an incoming context says about
+sampling (:data:`ALWAYS_RECORD`). The baggage carries only the conversation's
 ``langfuse.session.id`` and ``langfuse.user.id``; :class:`LangfuseAttributesProcessor`
 stamps them, the environment and the release on every span.
 
@@ -41,6 +46,7 @@ from opentelemetry import baggage, context, propagate, trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON, ParentBased
 from opentelemetry.trace import Status
 
 from .config import env_bool, env_int, env_str
@@ -52,6 +58,10 @@ OTLP_TRACES_PATH = "/api/public/otel/v1/traces"
 SESSION_KEY = "langfuse.session.id"
 USER_KEY = "langfuse.user.id"
 BAGGAGE_KEYS = (SESSION_KEY, USER_KEY)
+# Our own propagation headers: Cloud Run's front end leaves them alone.
+PRIVATE_HEADER_PREFIX = "x-csa-"
+#: Record every span, even under a remote parent marked "not sampled".
+ALWAYS_RECORD = ParentBased(root=ALWAYS_ON, remote_parent_sampled=ALWAYS_ON, remote_parent_not_sampled=ALWAYS_ON)
 _ENVIRONMENT_RE = re.compile(r"^(?!langfuse)[a-z0-9_-]{1,40}$")
 
 
@@ -354,7 +364,7 @@ def build_tracer_provider(
             timeout=export_timeout_seconds(settings),
         )
     resource = Resource.create({"service.name": service_name, "service.version": settings.release or "dev"})
-    provider = TracerProvider(resource=resource)
+    provider = TracerProvider(resource=resource, sampler=ALWAYS_RECORD)
     provider.add_span_processor(LangfuseAttributesProcessor(settings.environment, settings.release))
     provider.add_span_processor(
         BatchSpanProcessor(FilteringMaskingExporter(exporter, capture_content=settings.capture_content))
@@ -504,11 +514,19 @@ def turn_baggage_context(
 
 
 def inject_trace_headers(request) -> None:
-    """httpx request event hook: add ``traceparent``/``baggage`` for our own services."""
+    """httpx request event hook: add the trace context for our own services.
+
+    Writes the standard ``traceparent``/``tracestate``/``baggage`` headers and
+    the same values under ``x-csa-…``, the only names receivers trust.
+    """
     if _provider is None:
         return
     try:
-        propagate.inject(request.headers)
+        carrier: dict[str, str] = {}
+        propagate.inject(carrier)
+        for key, value in carrier.items():
+            request.headers[key] = value
+            request.headers[PRIVATE_HEADER_PREFIX + key] = value
     except Exception as exc:
         logger.warning("Trace header injection failed: %s", exc)
 
@@ -520,6 +538,11 @@ async def ainject_trace_headers(request) -> None:
 
 class TraceContextMiddleware:
     """ASGI middleware: extract incoming trace context; optionally flush per request.
+
+    Only the private ``x-csa-traceparent``/``x-csa-tracestate``/``x-csa-baggage``
+    headers sent by :func:`inject_trace_headers` are trusted. A plain
+    ``traceparent`` (a browser, a proxy, Cloud Run's front end) is ignored, so
+    the request starts a new root trace.
 
     With ``TELEMETRY_FLUSH_PER_REQUEST=true`` pending spans are exported before
     the final response chunk is sent, so they are delivered even when Cloud Run
@@ -536,8 +559,10 @@ class TraceContextMiddleware:
         carrier: dict[str, str] = {}
         for raw_key, raw_value in scope.get("headers") or []:
             key = raw_key.decode("latin-1").lower()
-            if key in ("traceparent", "tracestate", "baggage"):
-                carrier[key] = raw_value.decode("latin-1")
+            if key.startswith(PRIVATE_HEADER_PREFIX):
+                name = key[len(PRIVATE_HEADER_PREFIX):]
+                if name in ("traceparent", "tracestate", "baggage"):
+                    carrier[name] = raw_value.decode("latin-1")
         try:
             ctx = propagate.extract(carrier) if carrier else context.get_current()
         except Exception as exc:

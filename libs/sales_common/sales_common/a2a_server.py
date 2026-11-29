@@ -139,8 +139,9 @@ def create_a2a_app(
     * ``extra_routes``: plain REST routes of the service (no model), e.g. the payment
       service's ``POST /payment-methods``
     * tracing to Langfuse when configured (``sales_common.telemetry``): incoming
-      ``traceparent``/``baggage`` are extracted so the agent's spans join the
-      gateway's trace
+      ``x-csa-traceparent``/``x-csa-baggage`` are extracted so the agent's spans
+      join the gateway's trace (a plain ``traceparent``, e.g. from Cloud Run's
+      front end, is ignored)
 
     Safe to call more than once per process (tests, several apps in one
     process): the task-table ORM model is shared, engines are per app.

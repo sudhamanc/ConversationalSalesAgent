@@ -54,7 +54,8 @@ def remote_agent(
     * the remote A2A context id is the gateway session id, so each gateway
       session maps to one stable remote session per agent
     * requests (card fetch + JSON-RPC) carry service auth (``SERVICE_AUTH``)
-      and, when tracing is on, ``traceparent``/``baggage`` (``sales_common.telemetry``)
+      and, when tracing is on, ``traceparent``/``baggage`` plus the ``x-csa-…``
+      copies receivers trust (``sales_common.telemetry``)
     * ``meta_provider(ctx, message)`` attaches forwarded journey context
     * ``transport`` is for tests (e.g. ``httpx.ASGITransport``)
     """

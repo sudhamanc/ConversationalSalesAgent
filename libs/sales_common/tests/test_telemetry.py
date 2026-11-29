@@ -275,6 +275,8 @@ async def test_httpx_hook_injects_traceparent_and_baggage(tracing):
         await client.aclose()
     assert seen["traceparent"].split("-")[1] == expected_trace
     assert "langfuse.session.id=sess-9" in seen["baggage"]
+    assert seen["x-csa-traceparent"] == seen["traceparent"]
+    assert seen["x-csa-baggage"] == seen["baggage"]
 
 
 async def test_httpx_hook_noop_when_disabled():
@@ -282,6 +284,7 @@ async def test_httpx_hook_noop_when_disabled():
     request = httpx.Request("GET", "http://agent.local/")
     await telemetry.ainject_trace_headers(request)
     assert "traceparent" not in request.headers
+    assert "x-csa-traceparent" not in request.headers
 
 
 def _asgi_app(tracer, seen):
@@ -289,6 +292,9 @@ def _asgi_app(tracer, seen):
         with tracer.start_as_current_span("agent_run") as span:
             seen["trace_id"] = telemetry.trace_id_hex(span)
             seen["session"] = (getattr(span, "attributes", None) or {}).get("langfuse.session.id")
+            parent = getattr(span, "parent", None)
+            seen["parent"] = format(parent.span_id, "016x") if parent else None
+            seen["recording"] = span.is_recording()
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok", "more_body": False})
 
@@ -309,21 +315,83 @@ async def _call(app, headers):
     return messages
 
 
-async def test_middleware_extracts_incoming_context(tracing):
+async def test_middleware_extracts_private_context(tracing):
     provider, _, _ = tracing()
     seen = {}
     app = TraceContextMiddleware(_asgi_app(provider.get_tracer("t"), seen))
-    await _call(app, [(b"traceparent", TRACEPARENT.encode()), (b"baggage", b"langfuse.session.id=sess-7")])
-    assert seen == {"trace_id": TRACE_ID, "session": "sess-7"}
+    await _call(
+        app, [(b"x-csa-traceparent", TRACEPARENT.encode()), (b"x-csa-baggage", b"langfuse.session.id=sess-7")]
+    )
+    assert seen == {"trace_id": TRACE_ID, "session": "sess-7", "parent": "00f067aa0ba902b7", "recording": True}
 
 
-async def test_middleware_ignores_invalid_traceparent(tracing):
+async def test_middleware_ignores_plain_traceparent(tracing):
+    """Cloud Run's front end adds an (often unsampled) traceparent: start a recorded root instead."""
+    provider, exporter, _ = tracing()
+    seen = {}
+    app = TraceContextMiddleware(_asgi_app(provider.get_tracer("t"), seen))
+    unsampled = f"00-{TRACE_ID}-00f067aa0ba902b7-00"
+    await _call(app, [(b"traceparent", unsampled.encode()), (b"baggage", b"langfuse.session.id=from-browser")])
+    assert seen["trace_id"] != TRACE_ID and seen["parent"] is None and seen["recording"] is True
+    assert seen["session"] is None
+    assert [s.name for s in _finished(provider, exporter)] == ["agent_run"]
+
+
+async def test_middleware_private_context_wins_over_rewritten_traceparent(tracing):
+    provider, exporter, _ = tracing()
+    seen = {}
+    app = TraceContextMiddleware(_asgi_app(provider.get_tracer("t"), seen))
+    rewritten = f"00-{TRACE_ID}-1111111111111111-00"
+    await _call(app, [(b"traceparent", rewritten.encode()), (b"x-csa-traceparent", TRACEPARENT.encode())])
+    assert seen["trace_id"] == TRACE_ID and seen["parent"] == "00f067aa0ba902b7"
+    assert len(_finished(provider, exporter)) == 1
+
+
+async def test_middleware_ignores_invalid_private_traceparent(tracing):
     provider, _, _ = tracing()
     seen = {}
     app = TraceContextMiddleware(_asgi_app(provider.get_tracer("t"), seen))
-    messages = await _call(app, [(b"traceparent", b"garbage")])
-    assert seen["trace_id"] and seen["trace_id"] != TRACE_ID
+    messages = await _call(app, [(b"x-csa-traceparent", b"garbage")])
+    assert seen["trace_id"] and seen["trace_id"] != TRACE_ID and seen["parent"] is None
     assert messages[-1]["body"] == b"ok"
+
+
+async def test_spans_under_unsampled_remote_parent_are_exported(tracing):
+    provider, exporter, _ = tracing()
+    seen = {}
+    app = TraceContextMiddleware(_asgi_app(provider.get_tracer("t"), seen))
+    unsampled = f"00-{TRACE_ID}-00f067aa0ba902b7-00"
+    await _call(app, [(b"x-csa-traceparent", unsampled.encode())])
+    spans = _finished(provider, exporter)
+    assert [s.name for s in spans] == ["agent_run"]
+    assert format(spans[0].context.trace_id, "032x") == TRACE_ID
+
+
+async def test_gateway_hook_to_agent_middleware_nests_agent_span(tracing):
+    """remote_agent() hook → agent middleware: the agent's span is a child of the caller's span."""
+    provider, _, _ = tracing()
+    tracer = provider.get_tracer("t")
+    seen = {}
+    agent_app = TraceContextMiddleware(_asgi_app(tracer, seen))
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        # Cloud Run's front end rewrites the standard header to an unsampled one.
+        request.headers["traceparent"] = f"00-{'0' * 31}1-2222222222222222-00"
+        headers = [(k.encode(), v.encode()) for k, v in request.headers.items()]
+        await _call(agent_app, headers)
+        return httpx.Response(200, json={})
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), event_hooks={"request": [telemetry.ainject_trace_headers]}
+    )
+    try:
+        with tracer.start_as_current_span("chat_turn") as root:
+            with tracer.start_as_current_span("agent_run [order_agent]") as call:
+                await client.post("http://agent.local/", json={})
+    finally:
+        await client.aclose()
+    assert seen["trace_id"] == telemetry.trace_id_hex(root)
+    assert seen["parent"] == format(call.get_span_context().span_id, "016x")
 
 
 async def test_middleware_flushes_before_final_chunk(tracing, monkeypatch):
