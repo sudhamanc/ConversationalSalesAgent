@@ -151,6 +151,7 @@ Workflow `sales_journey` (`super_agent/workflow.py`): `START â†’ prepare_turn â†
 | checkout surfaces, secure payment form, automatic scheduling, contact email | guided-checkout (2026-11-28) |
 | acted surfaces, `progress` events, warm-up, on-demand email dispatch and delivery status, contact before coverage, provisioning after payment | turn-feedback-and-email-dispatch (2026-11-28) |
 | private trace headers, always-record sampler (one trace per turn behind Cloud Run) | trace-context-behind-cloud-run (2026-11-29) |
+| maintained, dated architecture brief (`docs/ConversationalSalesAgent-architecture-brief.md`, derived from this file) | refresh-architecture-brief (2026-11-29) |
 
 Open: none. Decided not to do: `openspec/changes/archive/2026-11-16-mcp-remaining-domains` (REST + MCP services for the other six domains; archived without merging specs). Archived changes: `openspec/changes/archive/`.
 
