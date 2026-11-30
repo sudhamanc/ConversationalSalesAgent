@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 from ..config import env_int
 from ..db import transaction
+from .customer_services import existing_services
 
 ACTIVE_FULFILLMENT = {"activated", "active"}
 IN_PROGRESS_FULFILLMENT = {"scheduled", "installed", "rescheduled", "installation_complete"}
@@ -94,6 +95,10 @@ def check_customer_state(customer_id: str) -> dict[str, Any]:
         result["is_activated_customer"] = master is not None
         if master is not None:
             result["active_services"] = master.get("contracted_products")
+        # Products of every open or fulfilled order (customer_master keeps only the latest activation).
+        owned = existing_services(customer_id, conn=conn)
+        if owned["services"]:
+            result["active_services"] = [s["product_name"] for s in owned["services"]]
         result["fulfilled_orders"] = list(
             conn.execute(
                 "SELECT order_id, service_address, status, total_amount, created_at FROM orders "

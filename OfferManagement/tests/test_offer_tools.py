@@ -167,3 +167,101 @@ def test_unsaved_quote_is_not_presented(monkeypatch):
         "message": result["message"],
     }
     assert "offer_context" not in ctx.state
+
+
+# --- add-on quotes for existing customers (spec: agent-services "Add-on quotes for existing customers") ---
+
+import contextlib  # noqa: E402
+
+from offer_management.tools import pricing_tools  # noqa: E402
+
+_OWNED = {
+    "services": [
+        {"product_id": "FIB-1G", "product_name": "Business Fiber 1 Gbps", "quantity": 1, "monthly_price": 212.89,
+         "order_id": "ORD-1", "order_status": "fulfilled"},
+        {"product_id": "VOICE-STD", "product_name": "Business Voice Standard", "quantity": 1, "monthly_price": 20.52,
+         "order_id": "ORD-1", "order_status": "fulfilled"},
+        {"product_id": "VOICE-UCAAS", "product_name": "Unified Communications (UCaaS)", "quantity": 1,
+         "monthly_price": 33.34, "order_id": "ORD-1", "order_status": "fulfilled"},
+    ],
+    "product_ids": ["FIB-1G", "VOICE-STD", "VOICE-UCAAS"],
+    "monthly_total": 266.75,
+    "term_months": 36,
+    "order_ids": ["ORD-1"],
+}
+
+
+class _Conn:
+    def __init__(self, status=None):
+        self.status = status
+
+    def execute(self, sql, params=None):
+        status = self.status
+        return SimpleNamespace(fetchone=lambda: {"status": status} if status else None)
+
+
+def _offline(monkeypatch, owned, quote_status=None):
+    saved = []
+    conn = _Conn(quote_status)
+    monkeypatch.setattr(pricing_tools, "existing_services", lambda cid, conn=None: owned if cid else
+                        {"services": [], "product_ids": [], "monthly_total": 0.0, "term_months": None, "order_ids": []})
+    monkeypatch.setattr(pricing_tools.db, "transaction", lambda: contextlib.nullcontext(conn))
+    monkeypatch.setattr(pricing_tools, "save_quote", lambda payload, **kw: saved.append(payload) or
+                        {"created_at": "2026-11-30T06:17:36", "expires_at": "2026-12-30T06:17:36"})
+    monkeypatch.setattr(pricing_tools.notifications, "enqueue", lambda *a, **kw: "NTF-1")
+    return saved
+
+
+def test_add_on_quote_holds_only_the_new_plan(monkeypatch):
+    saved = _offline(monkeypatch, _OWNED)
+    ctx = _ctx()
+    result = generate_offer_quote(
+        json.dumps([{"product_id": "FIB-1G"}, {"product_id": "VOICE-STD"}, {"product_id": "SDWAN-PRO"}]),
+        customer_id="CUST-1", company_name="Mouseboy Inc", customer_email="a@b.com", tool_context=ctx,
+    )
+    assert [i["product_id"] for i in result["items"]] == ["SDWAN-PRO"]
+    assert result["already_has"] == ["FIB-1G", "VOICE-STD"]
+    assert result["quote_type"] == "add_on"
+    assert result["term_months"] == 36  # the existing term
+    sdwan = result["items"][0]
+    assert sdwan["discount_detail"]["bundle_discount"] == round(399.0 * 0.10, 2)  # owned internet + voice + SD-WAN
+    assert result["existing_monthly_total"] == 266.75
+    assert result["combined_monthly_total"] == round(266.75 + result["monthly_total"], 2)
+    assert result["monthly_total"] == sdwan["final_price"]  # the quote charges only the add-on
+    assert ctx.state["offer_context"]["quote_type"] == "add_on"
+    assert saved and saved[0]["quote_type"] == "add_on"
+
+
+def test_explicit_term_wins_over_existing(monkeypatch):
+    _offline(monkeypatch, _OWNED)
+    result = generate_offer_quote(json.dumps([{"product_id": "SDWAN-PRO"}]), term_months=12, customer_id="CUST-1")
+    assert result["term_months"] == 12
+
+
+def test_only_owned_plans_is_refused(monkeypatch):
+    saved = _offline(monkeypatch, _OWNED)
+    result = generate_offer_quote(json.dumps([{"product_id": "FIB-1G"}]), customer_id="CUST-1")
+    assert result["error"] == "already_has_products" and result["already_has"] == ["FIB-1G"]
+    assert saved == []
+
+
+def test_new_customer_quote_is_unchanged(monkeypatch):
+    _offline(monkeypatch, _OWNED)
+    result = generate_offer_quote(json.dumps([{"product_id": "SDWAN-PRO"}]), company_name="New Co")
+    assert "quote_type" not in result and result["term_months"] == 12
+    assert result["items"][0]["discount_detail"]["bundle_discount"] == 0.0
+
+
+def test_ordered_quote_id_is_not_reused(monkeypatch):
+    _offline(monkeypatch, {**_OWNED, "services": [], "product_ids": []}, quote_status="ordered")
+    first = generate_offer_quote(json.dumps([{"product_id": "SDWAN-PRO"}]), customer_id="CUST-2")
+    bundle = pricing_tools._bundle_offer([{"product_id": "SDWAN-PRO"}], 12, 0.0)
+    plain = pricing_tools._make_offer_id({"bundle": bundle["offer_id"], "customer": "CUST-2"})
+    assert first["offer_id"] != plain and first["offer_id"].startswith("OFF-")
+
+
+def test_owned_internet_gives_the_sd_wan_bundle_rate(monkeypatch):
+    internet_only = {**_OWNED, "services": _OWNED["services"][:1], "product_ids": ["FIB-1G"], "monthly_total": 212.89}
+    _offline(monkeypatch, internet_only)
+    result = generate_offer_quote(json.dumps([{"product_id": "SDWAN-PRO"}]), customer_id="CUST-1")
+    assert result["items"][0]["discount_detail"]["bundle_discount"] == round(399.0 * 0.07, 2)

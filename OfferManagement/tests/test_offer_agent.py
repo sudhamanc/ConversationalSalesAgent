@@ -110,3 +110,11 @@ def test_prompt_references_only_registered_tools():
     assert referenced <= tool_names, f"unknown tools in prompt: {referenced - tool_names}"
     for stale in ("save_quote", "get_saved_quote"):
         assert stale not in OFFER_MANAGEMENT_AGENT_INSTRUCTION
+
+
+def test_prompt_quotes_add_ons_alone():
+    from offer_management.prompts import OFFER_MANAGEMENT_AGENT_INSTRUCTION as prompt
+
+    assert "EXISTING SERVICES (ADD-ON)" in prompt
+    assert "ONLY the new plans" in prompt and "combined_monthly_total" in prompt
+    assert 'offer_context.status is not "ordered"' in prompt

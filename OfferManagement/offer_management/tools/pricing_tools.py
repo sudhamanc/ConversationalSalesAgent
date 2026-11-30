@@ -9,12 +9,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import psycopg
 from google.adk.tools.tool_context import ToolContext
 
 from sales_common import db, notifications
+from sales_common.repositories.customer_services import existing_services
 
 from ..utils.cache import cache_result, get_cached_result
 from ..utils.logger import get_logger
@@ -90,8 +91,11 @@ def _normalize_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return normalized
 
 
-def _get_bundle_discount_rate(product_ids: List[str]) -> float:
-    families = {PRODUCT_PRICE_BOOK[pid]["family"] for pid in product_ids if pid in PRODUCT_PRICE_BOOK}
+def _get_bundle_discount_rate(product_ids: List[str], existing_ids: Iterable[str] = ()) -> float:
+    """Bundle rate over the quoted products plus the customer's existing ones (add-on quotes)."""
+    families = {
+        PRODUCT_PRICE_BOOK[pid]["family"] for pid in [*product_ids, *existing_ids] if pid in PRODUCT_PRICE_BOOK
+    }
     has_internet = "internet" in families
     has_voice = "voice" in families
     has_sdwan = "sdwan" in families
@@ -129,6 +133,9 @@ def _publish_offer_context(
         "monthly_total": quote["monthly_total"],
         "total_discount": quote["total_discount"],
     }
+    for key in ("quote_type", "existing_monthly_total", "combined_monthly_total", "already_has"):
+        if key in quote:
+            tool_context.state["offer_context"][key] = quote[key]
     logger.info(
         f"[STATE WRITE] generate_offer_quote -> offer_context offer_id={quote['offer_id']} "
         f"total_price={quote['total_price']}"
@@ -146,10 +153,15 @@ def find_best_bundle_offer(items: str, term_months: int = 12, bant_score: float 
 
     Returns JSON-like dict with selected discount rates and generated offer id.
     """
+    return _bundle_offer(items, term_months, bant_score)
+
+
+def _bundle_offer(items: Any, term_months: int, bant_score: float, existing_ids: Iterable[str] = ()) -> Dict[str, Any]:
     if isinstance(items, str):
         items = json.loads(items)
     normalized_items = _normalize_items(items)
-    cache_key = f"bundle:{json.dumps(normalized_items)}:{term_months}:{bant_score}"
+    existing_ids = sorted(set(existing_ids))
+    cache_key = f"bundle:{json.dumps(normalized_items)}:{term_months}:{bant_score}:{','.join(existing_ids)}"
     cached = get_cached_result(cache_key)
     if cached:
         return cached
@@ -169,7 +181,7 @@ def find_best_bundle_offer(items: str, term_months: int = 12, bant_score: float 
         term_months = 12
 
     product_ids = [item["product_id"] for item in normalized_items]
-    bundle_discount_rate = _get_bundle_discount_rate(product_ids)
+    bundle_discount_rate = _get_bundle_discount_rate(product_ids, existing_ids)
     term_discount_rate = TERM_DISCOUNTS[term_months]
     bant_discount_rate, bant_discount_label = _get_bant_discount_rate(float(bant_score))
 
@@ -304,13 +316,56 @@ def _price_quote(normalized_items: List[Dict[str, Any]], bundle_result: Dict[str
     }
 
 
-def generate_offer_quote(items: str, term_months: int = 12, bant_score: float = 0.0, customer_id: str = None, company_name: str = None, customer_email: str = None, tool_context: Optional[ToolContext] = None) -> Dict[str, Any]:
+def _existing(customer_id: Optional[str]) -> Dict[str, Any]:
+    """The customer's existing services; empty when unknown or the lookup fails (quote as new)."""
+    try:
+        return existing_services(customer_id)
+    except Exception as exc:  # noqa: BLE001 - context only; never block a quote
+        logger.warning("Existing services lookup failed for %s: %s", customer_id, type(exc).__name__)
+        return existing_services(None)
+
+
+def _split_owned(normalized_items: List[Dict[str, Any]], owned: Iterable[str]) -> tuple[List[Dict[str, Any]], List[str]]:
+    """(items still to quote, product ids the customer already has)."""
+    owned = set(owned)
+    keep = [i for i in normalized_items if i["product_id"] not in owned]
+    return keep, sorted({i["product_id"] for i in normalized_items if i["product_id"] in owned})
+
+
+def _add_on_fields(existing: Dict[str, Any], monthly_total: float, already_has: List[str]) -> Dict[str, Any]:
+    """Quote fields of an add-on: what the customer has and the combined monthly total."""
+    return {
+        "quote_type": "add_on",
+        "existing_services": [
+            {k: s.get(k) for k in ("product_id", "product_name", "quantity", "monthly_price", "order_id", "order_status")}
+            for s in existing["services"]
+        ],
+        "existing_monthly_total": existing["monthly_total"],
+        "combined_monthly_total": round(existing["monthly_total"] + float(monthly_total), 2),
+        "already_has": already_has,
+    }
+
+
+def _unordered_offer_id(offer_id: str, conn: Any) -> str:
+    """``offer_id``, or a fresh id when that quote was already ordered (the upsert must not reopen it)."""
+    row = conn.execute("SELECT status FROM quotes WHERE offer_id = %s", (offer_id,)).fetchone()
+    if row and row.get("status") not in (None, "active"):
+        return _make_offer_id({"reissue": offer_id, "at": db.now_iso()})
+    return offer_id
+
+
+def generate_offer_quote(items: str, term_months: Optional[int] = None, bant_score: float = 0.0, customer_id: str = None, company_name: str = None, customer_email: str = None, tool_context: Optional[ToolContext] = None) -> Dict[str, Any]:
     """
     Generate an itemized quote with price points, discounts, and totals.
 
+    For a customer who already has ordered services the quote is an add-on: products they
+    already have are left out (``already_has``), the bundle discount counts their existing
+    products, the term defaults to their existing term, and the result adds
+    ``existing_services``, ``existing_monthly_total`` and ``combined_monthly_total``.
+
     Args:
         items: JSON string of list, e.g. '[{"product_id": "FIBER_1G", "quantity": 1}]'
-        term_months: Contract duration (12, 24, or 36)
+        term_months: Contract duration (12, 24, or 36). Omit to use the customer's existing term, else 12.
         bant_score: Prospect's BANT qualification score (0-100). Defaults to 0.
         customer_id: Customer identifier from Discovery (e.g., CUST-20260415-001). Links quote to customer.
         company_name: Company name from Discovery. Used for quote lookup.
@@ -337,7 +392,20 @@ def generate_offer_quote(items: str, term_months: int = 12, bant_score: float = 
     if isinstance(items, str):
         items = json.loads(items)
     normalized_items = _normalize_items(items)
-    bundle_result = find_best_bundle_offer(normalized_items, term_months, bant_score)
+
+    existing = _existing(customer_id)
+    normalized_items, already_has = _split_owned(normalized_items, existing["product_ids"])
+    if already_has and not normalized_items:
+        return {
+            "success": False,
+            "error": "already_has_products",
+            "already_has": already_has,
+            "message": "The customer already has every requested product. Say so and ask what they would like to add.",
+        }
+    if term_months is None:
+        term_months = existing["term_months"] or 12
+
+    bundle_result = _bundle_offer(normalized_items, term_months, bant_score, existing["product_ids"])
     if not bundle_result.get("found"):
         return bundle_result
 
@@ -345,7 +413,7 @@ def generate_offer_quote(items: str, term_months: int = 12, bant_score: float = 
     # persistence and notifications are applied per call (a cached result used to
     # be returned as-is, skipping persistence and leaking the previous caller's
     # customer fields and notification recipient).
-    cache_key = f"pricing:{json.dumps(normalized_items)}:{term_months}:{bant_score}"
+    cache_key = f"pricing:{json.dumps(normalized_items)}:{term_months}:{bant_score}:{bundle_result['bundle_discount_rate']}"
     pricing = get_cached_result(cache_key)
     if pricing is None:
         pricing = _price_quote(normalized_items, bundle_result, term_months)
@@ -376,12 +444,15 @@ def generate_offer_quote(items: str, term_months: int = 12, bant_score: float = 
         "monthly_total": monthly_total,
         "yearly_total": yearly_total,
     }
+    if existing["services"]:
+        result.update(_add_on_fields(existing, monthly_total, already_has))
     logger.info("Generated offer quote %s for %d items (bant_score=%.1f)", result["offer_id"], len(priced_items), bant_score)
 
     # Persist the quote and enqueue the QUOTE_CONFIRMATION notification in one
     # transaction (transactional outbox; the communication service delivers it).
     try:
         with db.transaction() as conn:
+            result["offer_id"] = _unordered_offer_id(result["offer_id"], conn)
             saved = save_quote(result, customer_id=customer_id, company_name=company_name, conn=conn)
             notification_id = None
             if customer_email:

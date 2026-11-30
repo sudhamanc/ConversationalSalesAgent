@@ -50,6 +50,19 @@ MAX_TRANSCRIPT_CHARS = 2000
 MAX_REPLY_EXCERPT = 400
 MAX_MEMORIES = 5
 PAYMENT_DONE_STATUSES = {"completed", "approved", "captured"}
+
+
+def payment_done_for(state: Mapping[str, Any], order_id: Any) -> bool:
+    """True when ``payment_context`` holds a completed payment for ``order_id``.
+
+    A payment for an earlier order of the session does not count, so every new order
+    gets the payment step (spec: conversation-orchestration, payment handoff follows each order).
+    """
+    payment = state.get("payment_context") or {}
+    if str(payment.get("status") or "").lower() not in PAYMENT_DONE_STATUSES:
+        return False
+    paid_order = payment.get("order_id")
+    return not paid_order or not order_id or paid_order == order_id
 PAYABLE_ORDER_STATUSES = {None, "", "pending_payment", "draft"}
 
 #: Agents whose answers depend on the service location (spec: conversation-orchestration,
@@ -150,7 +163,9 @@ def journey_flags(state: Mapping[str, Any]) -> dict[str, Any]:
         "quote_ready": bool(offer.get("offer_id")),
         "order_created": bool(order.get("order_id")),
         "order_status": order.get("status"),
-        "payment_status": payment.get("status"),
+        "payment_status": payment.get("status")
+        if not payment.get("order_id") or payment.get("order_id") == order.get("order_id")
+        else None,
         "installation_scheduled": bool(state.get("appointment_confirmed_order"))
         or bool(state.get("installation_scheduled_order")),
     }
@@ -350,10 +365,9 @@ def evaluate_handoff(state: Mapping[str, Any], last_agent: str, hops: int) -> Op
     if last_agent == "service_fulfillment_agent":
         order_id = state.get("appointment_confirmed_order")
         order = state.get("order_context") or {}
-        payment = state.get("payment_context") or {}
         if (
             order_id
-            and str(payment.get("status") or "").lower() not in PAYMENT_DONE_STATUSES
+            and not payment_done_for(state, order_id)
             and order.get("status") in PAYABLE_ORDER_STATUSES
         ):
             amount = order.get("total_amount")

@@ -57,6 +57,26 @@ def test_no_payment_handoff_when_paid():
         assert evaluate_handoff(state, "service_fulfillment_agent", 0) is None
 
 
+def test_payment_handoff_for_a_second_order():
+    """Order 1 was paid in this session; order 2 still gets the payment form (spec: payment handoff follows each order)."""
+    state = {"appointment_confirmed_order": "ORD-2",
+             "order_context": {"order_id": "ORD-2", "status": "pending_payment", "total_amount": 323.19},
+             "payment_context": {"order_id": "ORD-1", "status": "completed"}}
+    h = evaluate_handoff(state, "service_fulfillment_agent", 0)
+    assert h.target == "payment_agent" and "ORD-2" in h.message and "$323.19" in h.message
+    paid = {**state, "payment_context": {"order_id": "ORD-2", "status": "completed"}}
+    assert evaluate_handoff(paid, "service_fulfillment_agent", 0) is None
+
+
+def test_journey_flags_report_payment_of_the_current_order():
+    from super_agent.workflow import journey_flags
+
+    earlier = {"order_context": {"order_id": "ORD-2"}, "payment_context": {"order_id": "ORD-1", "status": "completed"}}
+    assert journey_flags(earlier)["payment_status"] is None
+    same = {"order_context": {"order_id": "ORD-2"}, "payment_context": {"order_id": "ORD-2", "status": "completed"}}
+    assert journey_flags(same)["payment_status"] == "completed"
+
+
 def test_hop_cap():
     assert evaluate_handoff({"customer_context": CUSTOMER}, "discovery_agent", MAX_HANDOFF_HOPS) is None
 

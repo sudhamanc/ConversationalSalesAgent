@@ -27,17 +27,28 @@ def _touch(cart: Dict[str, Any]) -> None:
 
 def create_cart(customer_id: str) -> Dict[str, Any]:
     """
-    Create a new shopping cart for a customer.
+    Create a shopping cart for a customer, or return their active cart when they have one.
     
     Args:
         customer_id: Unique customer identifier
     
     Returns:
-        Created cart details
+        Cart details (``reused`` is true for the customer's existing active cart)
     """
     logger.info(f"Creating cart for customer {customer_id}")
     
     try:
+        active = next((c for c in load_carts_for_customer(customer_id) if c.get("status") == "active"), None)
+        if active is not None:
+            logger.info(f"Reusing active cart {active['cart_id']} for {customer_id}")
+            return {
+                "success": True,
+                "cart_id": active["cart_id"],
+                "cart": active,
+                "reused": True,
+                "message": f"Using the customer's active cart {active['cart_id']}",
+            }
+
         cart_id = new_id("CART", timestamp_format="%Y%m%d%H%M%S")
         
         created_at = now_iso()

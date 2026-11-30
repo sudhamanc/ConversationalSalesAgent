@@ -124,3 +124,11 @@ def test_server_module_imports():
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+def test_prompt_pays_with_the_single_saved_method_and_never_loops():
+    from payment_agent.prompts import PAYMENT_AGENT_INSTRUCTION as prompt
+
+    assert '"USE MY SAVED / SAME / EXISTING METHOD"' in prompt
+    assert "Exactly one saved method: pay with it right away" in prompt
+    assert "call get_payment_methods at most once per turn" in prompt

@@ -225,3 +225,30 @@ def quote_exists(offer_id: str, conn: Optional[Connection] = None) -> bool:
     """True when ``offer_id`` exists in ``quotes`` (``orders.offer_id`` is a foreign key)."""
     with _tx(conn) as c:
         return c.execute("SELECT 1 FROM quotes WHERE offer_id = %s", (offer_id,)).fetchone() is not None
+
+
+def load_quote_for_order(offer_id: str, conn: Optional[Connection] = None) -> Optional[Dict[str, Any]]:
+    """The quote an order is placed for: status, items and monthly total (locked for the order), or None."""
+    with _tx(conn) as c:
+        row = c.execute(
+            "SELECT offer_id, status, items_json, monthly_total FROM quotes WHERE offer_id = %s FOR UPDATE",
+            (offer_id,),
+        ).fetchone()
+        if not row:
+            return None
+        quote = dict(row)
+        if quote.get("status") == "ordered":
+            prior = c.execute(
+                "SELECT order_id FROM orders WHERE offer_id = %s ORDER BY created_at DESC LIMIT 1", (offer_id,)
+            ).fetchone()
+            quote["order_id"] = prior["order_id"] if prior else None
+    return quote
+
+
+def convert_active_carts(customer_id: str, conn: Optional[Connection] = None) -> int:
+    """Mark the customer's active carts as converted (their order was placed). Returns the count."""
+    with _tx(conn) as c:
+        return c.execute(
+            "UPDATE carts SET status = 'converted', updated_at = %s WHERE customer_id = %s AND status = 'active'",
+            (db.now_iso(), customer_id),
+        ).rowcount

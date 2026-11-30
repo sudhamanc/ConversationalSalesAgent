@@ -20,7 +20,13 @@ from sales_common.ids import new_id
 from sales_common.repositories.quotes import mark_ordered
 
 from ..models import Order, OrderStatus
-from ..utils.database import load_order, quote_exists, save_order, update_order_field
+from ..utils.database import (
+    convert_active_carts,
+    load_order,
+    load_quote_for_order,
+    save_order,
+    update_order_field,
+)
 from ..utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -42,6 +48,27 @@ def _valid_email(email: Any) -> bool:
     return isinstance(email, str) and bool(_EMAIL_RE.match(email.strip()))
 
 
+def _quote_lines(quote: Dict[str, Any]) -> list[Dict[str, Any]]:
+    """Order lines from a quote's priced items: name, unit price, quantity, line total."""
+    try:
+        items = json.loads(quote.get("items_json") or "[]")
+    except (TypeError, ValueError):
+        return []
+    lines = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        quantity = max(int(item.get("quantity") or 1), 1)
+        total = float(item.get("final_price", item.get("price", 0.0)) or 0.0)
+        lines.append({
+            "service_type": str(item.get("product_name") or item.get("product_id") or "Service"),
+            "price": round(total / quantity, 2),
+            "quantity": quantity,
+            "subtotal": round(total, 2),
+        })
+    return lines
+
+
 def create_order(
     customer_name: str,
     service_address: str,
@@ -54,7 +81,9 @@ def create_order(
     tool_context: Optional[ToolContext] = None,
 ) -> Dict[str, Any]:
     """
-    Creates a new service order from cart or direct input.
+    Creates a new service order. With a quote (offer_id, or the session's offer_context) the
+    order lines, service type and total come from the quote itself: one line per quoted
+    product. A quote that was already ordered is refused (error ``quote_already_ordered``).
 
     NOTE: customer_id is now OPTIONAL. If not provided, generates one automatically
     in format CUST-YYYYMMDD-XXX where XXX is hash of customer_name.
@@ -132,25 +161,44 @@ def create_order(
             status=OrderStatus.PENDING_PAYMENT,
         )
 
-        # Add service as order item
-        if price:
-            order.add_item(service_type=service_type, price=price, quantity=1)
-        else:
-            order.add_item(service_type=service_type, price=0.0, quantity=1)
-
         # Persist the order, mark the source quote as 'ordered' and enqueue the
         # ORDER_CONFIRMATION notification in ONE transaction (outbox pattern).
         offer_warning = None
         with db.transaction() as conn:
             # orders.offer_id is a foreign key to quotes; an unknown id would
             # abort the order, so it is dropped (and reported) instead.
-            if offer_id and not quote_exists(offer_id, conn=conn):
+            quote = load_quote_for_order(offer_id, conn=conn) if offer_id else None
+            if offer_id and quote is None:
                 offer_warning = f"Offer {offer_id} not found; order created without a quote link"
                 logger.warning(offer_warning)
                 offer_id = None
                 order.offer_id = None
+            if quote is not None and quote.get("status") == "ordered":
+                return {
+                    "success": False,
+                    "error": "quote_already_ordered",
+                    "offer_id": offer_id,
+                    "order_id": quote.get("order_id"),
+                    "message": f"Quote {offer_id} was already ordered"
+                               + (f" as order {quote['order_id']}" if quote.get("order_id") else "")
+                               + ". Do not create another order for it; tell the customer.",
+                }
+
+            lines = _quote_lines(quote) if quote is not None else []
+            if lines:
+                # The quote is the source of truth: one line per quoted product.
+                for line in lines:
+                    order.add_item(service_type=line["service_type"], price=line["price"],
+                                   quantity=line["quantity"])
+                    order.items[-1]["subtotal"] = line["subtotal"]
+                service_type = ", ".join(line["service_type"] for line in lines)
+                price = round(float(quote.get("monthly_total") or sum(l["subtotal"] for l in lines)), 2)
+                order.total_amount = price
+            else:
+                order.add_item(service_type=service_type, price=float(price or 0.0), quantity=1)
 
             save_order(order.to_dict(), conn=conn)
+            convert_active_carts(customer_id, conn=conn)
 
             # Mark the source quote as 'ordered' so it can't be reused
             if offer_id:
@@ -201,6 +249,12 @@ def create_order(
                 "status": OrderStatus.PENDING_PAYMENT.value,
             }
             logger.info(f"[STATE WRITE] create_order -> order_context order_id={order_id} customer_id={customer_id} offer_id={offer_id}")
+            if offer_id:
+                # The quote is used: a further plan request is a new (add-on) quote.
+                offer_ctx = tool_context.state.get("offer_context") or {}
+                base = offer_ctx if offer_ctx.get("offer_id") == offer_id else {"offer_id": offer_id,
+                                                                                 "customer_id": customer_id}
+                tool_context.state["offer_context"] = {**base, "status": "ordered", "order_id": order_id}
 
         # Return JSON structure
         response = {
@@ -215,6 +269,7 @@ def create_order(
             "offer_id": offer_id,
             "status": OrderStatus.PENDING_PAYMENT.value,
             "total_amount": order.total_amount,
+            "items": order.items,
             "created_at": order.created_at,
             "email_confirmation_sent": email_sent,
             "email_notification_id": email_notification_id,

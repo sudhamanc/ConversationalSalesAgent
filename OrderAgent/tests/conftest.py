@@ -35,7 +35,7 @@ def quote(pg):
             "INSERT INTO quotes (offer_id, customer_id, company_name, items_json, subtotal, "
             "total_price, monthly_total, yearly_total, full_quote_json, created_at, updated_at, expires_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (offer_id, "CUST-QT", "Quote Test Co", json.dumps([{"product_id": "FIB-1G"}]),
+            (offer_id, "CUST-QT", "Quote Test Co", json.dumps([{"product_id": "FIB-1G", "product_name": "Business Fiber 1 Gbps", "quantity": 1, "final_price": 249.0}]),
              249.0, 249.0, 249.0, 2988.0, json.dumps({"offer_id": offer_id}), now, now,
              db.compute_expires_at(now, "quote")),
         )

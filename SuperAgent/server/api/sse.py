@@ -18,7 +18,15 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Optional
 
-from api.a2ui import PLANS_BELOW_KEY, PRODUCT_LIST_TOOLS, SERVICEABILITY_TOOLS, build_surface, merge_product_lists, tool_payload
+from api.a2ui import (
+    CART_TOOLS as CART_SURFACE_TOOLS,
+    PLANS_BELOW_KEY,
+    PRODUCT_LIST_TOOLS,
+    SERVICEABILITY_TOOLS,
+    build_surface,
+    merge_product_lists,
+    tool_payload,
+)
 from sales_common.context import extract_context_updates
 from super_agent.registry import AGENT_NAMES
 
@@ -124,6 +132,10 @@ class EventMapper:
         # The registration contact card waits for the end of the turn: discovery may save
         # the contact in the same turn, and then the card is not shown.
         self._deferred_contact: Optional[dict] = None
+        # The turn's latest cart surface waits for the end of the turn too: it is sent once,
+        # and not at all when the turn created the order (spec: one surface per cart, quote and order).
+        self._deferred_cart: Optional[dict] = None
+        self._order_created = False
         self.notification_queued = False  # a tool queued an outbox notification this turn
         self.notification_ids: list[str] = []  # their ids, for the delivery status before ``done``
         self._progress_target: Optional[str] = None
@@ -199,6 +211,13 @@ class EventMapper:
         coverage = name in SERVICEABILITY_TOOLS
         state = {**self.state, PLANS_BELOW_KEY: True} if coverage and self._products_surface_id else self.state
         surface = build_surface(name, response, state)
+        if name == "create_order" and surface is not None and surface["kind"] == "order":
+            self._order_created = True
+            self._deferred_cart = None
+        if name in CART_SURFACE_TOOLS:
+            if surface is not None and surface["kind"] == "cart" and not self._order_created:
+                self._deferred_cart = {"type": "a2ui", "tool": name, "author": author, **surface}
+            return []
         if surface is None or surface["surface_id"] in self._a2ui_surfaces:
             return []
         self._a2ui_surfaces.add(surface["surface_id"])
@@ -236,12 +255,20 @@ class EventMapper:
         return [] if surface is None else [{"type": "a2ui", "tool": name, "author": author, **surface}]
 
     def finish(self) -> list[dict]:
-        """Payloads held until the turn ends: the registration contact card, unless a contact email was saved."""
+        """Payloads held until the turn ends.
+
+        The turn's latest cart card, unless the turn created the order; the registration
+        contact card, unless a contact email was saved.
+        """
+        out: list[dict] = []
+        cart, self._deferred_cart = self._deferred_cart, None
+        if cart is not None and not self._order_created:
+            out.append(cart)
         payload, self._deferred_contact = self._deferred_contact, None
         contact = (self.state.get("customer_context") or {}).get("contact")
-        if payload is None or (isinstance(contact, dict) and contact.get("email")):
-            return []
-        return [payload]
+        if payload is not None and not (isinstance(contact, dict) and contact.get("email")):
+            out.append(payload)
+        return out
 
     def _tool_payloads(self, name: str, response: Optional[dict], author: str) -> list[dict]:
         if response is None:

@@ -196,8 +196,11 @@ def _ctx(state: State, key: str) -> dict:
 
 
 def _offer_id(state: State) -> Optional[str]:
-    """The session's current quote id, if any."""
-    offer_id = _ctx(state, "offer_context").get("offer_id")
+    """The session's open quote id, if any (an ordered quote takes no more plans)."""
+    offer = _ctx(state, "offer_context")
+    if offer.get("status") == "ordered":
+        return None
+    offer_id = offer.get("offer_id")
     return str(offer_id) if offer_id else None
 
 
@@ -232,8 +235,10 @@ def _quote(data: dict, state: State) -> Optional[_Surface]:
     ]
     monthly = quote.get("monthly_total", quote.get("total_price"))
     term = _num(quote["term_months"]) if quote.get("term_months") else None
+    add_on = quote.get("quote_type") == "add_on"
+    title = "Your add-on quote" if add_on else "Your quote"
     children = [
-        s.title(f"Your quote for {quote['company_name']}" if quote.get("company_name") else "Your quote"),
+        s.title(f"{title} for {quote['company_name']}" if quote.get("company_name") else title),
         s.caption(f"Quote {offer_id}" + (f" · valid until {str(quote['expires_at'])[:10]}" if quote.get("expires_at") else "")),
     ]
     if rows:
@@ -243,7 +248,16 @@ def _quote(data: dict, state: State) -> Optional[_Surface]:
         children.append(s.label_value("Contract term", f"{term} months"))
     if quote.get("total_discount"):
         children.append(s.label_value("Discount", f"-{_money(quote['total_discount'])}"))
-    children.append(s.label_value("Monthly total", _money(monthly)))
+    if add_on:
+        # Existing customer: the add-on alone, then what they will pay for everything (spec: add-on quote card).
+        children.append(s.label_value("Add-on monthly total", _money(monthly)))
+        children.append(s.label_value("Current services", _money(quote.get("existing_monthly_total"))))
+        children.append(s.label_value("New monthly total", _money(quote.get("combined_monthly_total"))))
+        owned = [str(x) for x in quote.get("already_has") or []]
+        if owned:
+            children.append(s.caption(f"Already on your account: {', '.join(owned)}."))
+    else:
+        children.append(s.label_value("Monthly total", _money(monthly)))
     if quote.get("yearly_total"):
         children.append(s.label_value("Yearly total", _money(quote["yearly_total"])))
     email = str(_contact(state).get("email") or "").strip()
@@ -689,7 +703,21 @@ _BUILDERS: dict[str, tuple[str, Callable[[dict, State], Optional[_Surface]]]] = 
 SURFACE_TOOLS = frozenset(_BUILDERS)
 
 
+#: Surfaces keyed on their entity, so a repeated result updates one card (spec: one surface per cart, quote and order).
+_ENTITY_KEYS = (
+    (QUOTE_TOOLS, ("quote",), "offer_id", "quote"),
+    (CART_TOOLS, ("cart",), "cart_id", "cart"),
+    (ORDER_TOOLS, ("order",), "order_id", "order"),
+)
+
+
 def surface_id_for(tool: str, data: dict) -> str:
+    for tools, nested, key, prefix in _ENTITY_KEYS:
+        if tool in tools:
+            inner = next((data[n] for n in nested if isinstance(data.get(n), dict)), data)
+            entity = inner.get(key) or data.get(key)
+            if entity:
+                return f"{prefix}-{entity}"
     digest = hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return f"{tool}-{digest}"
 

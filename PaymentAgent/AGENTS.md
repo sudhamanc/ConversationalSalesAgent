@@ -116,6 +116,12 @@ There is no in-memory fallback: without `DATABASE_URL`, `sales_common.db` raises
   `tokenize_payment_method` directly and returns only the masked method (no token). The
   chat then sends "I've added my Visa ending 1111. Please use it to pay for my order."; the
   agent finds the token with `get_payment_methods` and calls `process_payment`.
+- "Use my saved / same method" (no type or last four named): the agent calls
+  `get_payment_methods` once and pays with the only saved method, or asks which one when
+  there are several. It calls `get_payment_methods` at most once per turn; the shared
+  `ToolLoopGuardPlugin` refuses a third identical call in any case.
+- Each order gets the payment step: the gateway counts a completed `payment_context` only
+  for its own `order_id`, so a second (add-on) order in a session is handed to this agent too.
 - The prompt never asks for card numbers or CVVs in chat (with the old prompt Gemini's
   safety filter blocked ordinary payment replies under `BLOCK_LOW_AND_ABOVE`).
 - After payment the agent replies with the one-line JSON block the UI parses:

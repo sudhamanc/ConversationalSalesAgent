@@ -65,7 +65,7 @@ Schema lives in `db/migrations/001_sales_schema.sql`; the agent never creates ta
 
 | Tool | Signature | Tables | Purpose |
 |------|-----------|--------|---------|
-| `create_cart` | `(customer_id)` | `carts` | New cart (`cart_id` = `CART-<timestamp>-<nnn>`) |
+| `create_cart` | `(customer_id)` | `carts` | The customer's active cart (`reused: true`), else a new cart (`cart_id` = `CART-<timestamp>-<nnn>`) |
 | `add_to_cart` | `(cart_id, service_type, price, quantity)` | `carts`, `cart_items` | Add/merge line item |
 | `remove_from_cart` | `(cart_id, service_type)` | `carts`, `cart_items` | Remove line item |
 | `get_cart` | `(cart_id)` | SELECT | Cart with items |
@@ -87,9 +87,10 @@ One transaction:
 3. `notifications.enqueue("order_confirmation", ..., conn=conn)` (outbox; delivered by the communication service).
 
 - `customer_id`, `offer_id` and `price` fall back to `customer_context` / `offer_context` from state.
+- **From a quote** (spec: agent-services "Orders are built from the quote"): with a known quote, `order_items` get one row per quoted product (`product_name`, `final_price`, quantity), `service_type` is the joined names and `total_amount` the quote's `monthly_total`; the model's `service_type` / `price` only apply to an order without a quote. A quote whose status is `ordered` is refused with `quote_already_ordered` (plus the earlier `order_id`). The customer's active carts become `converted`, and `offer_context` gets `status: "ordered"`, `order_id`. The prompt orders an accepted quote with `create_order` directly (no cart) and never invents a cart id.
 - `orders.offer_id` is a foreign key to `quotes`. An unknown `offer_id` is dropped (stored as NULL), and the response carries a `warning`.
 - Writes `order_context` = `{order_id, customer_id, customer_name, contact_email, contact_phone, service_address, service_type, price, offer_id, total_amount, status}`. `export_context_delta` returns it as `_context_update.order_context`.
-- Response: `success, order_id, customer_name, customer_id, service_address, service_type, contact_phone, contact_email, offer_id, status, total_amount, created_at, email_confirmation_sent, email_notification_id, message[, warning]`.
+- Response: `success, order_id, customer_name, customer_id, service_address, service_type, contact_phone, contact_email, offer_id, status, total_amount, items, created_at, email_confirmation_sent, email_notification_id, message[, warning]`.
 
 ### Expiry (TTL)
 

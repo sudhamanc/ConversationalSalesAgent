@@ -257,3 +257,44 @@ def test_coverage_card_keeps_its_buttons_when_no_plans_follow():
     [card] = _a2ui(m.consume(_fr_event("serviceability_agent", "check_service_availability", _COVERAGE)))
     assert len(_button_labels(card)) == 2
     assert m.finish() == []
+
+
+# --- one surface per cart, quote and order (spec: generative-ui) ---------------------------------------
+
+
+def _cart(items):
+    return {"success": True, "cart_id": "CART-1",
+            "cart": {"cart_id": "CART-1", "items": items, "total_amount": sum(i["subtotal"] for i in items)}}
+
+
+_FIB_LINE = {"service_type": "Business Fiber 1 Gbps", "price": 212.89, "quantity": 1, "subtotal": 212.89}
+_VOICE_LINE = {"service_type": "Business Voice Standard", "price": 20.52, "quantity": 1, "subtotal": 20.52}
+
+
+def test_cart_card_is_sent_once_at_the_end_of_the_turn():
+    m = EventMapper()
+    assert _a2ui(m.consume(_fr_event("order_agent", "add_to_cart", _cart([_FIB_LINE])))) == []
+    assert _a2ui(m.consume(_fr_event("order_agent", "add_to_cart", _cart([_FIB_LINE, _VOICE_LINE])))) == []
+    [card] = m.finish()
+    assert card["kind"] == "cart" and card["surface_id"] == "cart-CART-1"
+    assert "Business Voice Standard" in str(card["operations"])
+
+
+def test_no_cart_card_when_the_turn_creates_the_order():
+    m = EventMapper()
+    m.consume(_fr_event("order_agent", "add_to_cart", _cart([_FIB_LINE])))
+    order = {"success": True, "order_id": "ORD-1", "status": "pending_payment", "total_amount": 212.89,
+             "service_type": "Business Fiber 1 Gbps"}
+    [card] = _a2ui(m.consume(_fr_event("order_agent", "create_order", order)))
+    assert card["kind"] == "order" and card["surface_id"] == "order-ORD-1"
+    m.consume(_fr_event("order_agent", "get_cart", _cart([_FIB_LINE])))
+    assert m.finish() == []
+
+
+def test_repeated_quote_is_one_surface():
+    m = EventMapper()
+    quote = {"offer_id": "OFF-1", "items": [], "total_price": 10.0, "monthly_total": 10.0}
+    first = _a2ui(m.consume(_fr_event("offer_management_agent", "generate_offer_quote", quote)))
+    again = _a2ui(m.consume(_fr_event("offer_management_agent", "generate_offer_quote",
+                                      {**quote, "notification_sent": {"notification_id": "N2"}})))
+    assert [c["surface_id"] for c in first] == ["quote-OFF-1"] and again == []

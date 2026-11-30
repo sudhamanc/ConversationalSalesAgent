@@ -32,6 +32,7 @@ from . import db
 from .adk_app import build_app
 from .config import require_env
 from .logging import mask_url, setup_logging
+from .plugins import ToolLoopGuardPlugin
 from . import telemetry
 from .auth import service_headers
 from .telemetry import TelemetryFlushPlugin, TraceContextMiddleware, init_telemetry, shutdown_telemetry
@@ -158,7 +159,8 @@ def create_a2a_app(
     session_service = DatabaseSessionService(db_engine=task_engine)
     task_store = _task_store(task_engine)
 
-    plugins = list(plugins or [])
+    # Every agent: no runaway tool or model loops (spec: agent-services "Agents cannot loop on tools").
+    plugins = [ToolLoopGuardPlugin(), *(plugins or [])]
     settings = telemetry.settings()
     if settings is not None and settings.flush_per_request:
         plugins.append(TelemetryFlushPlugin())  # deliver the run's spans before CPU is throttled

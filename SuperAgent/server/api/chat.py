@@ -200,6 +200,13 @@ async def _run_turn(session: Session, user_message: str, record: _TurnRecord, do
             continue
         except Exception as exc:
             error = str(exc)
+            if type(exc).__name__ == "StaleSessionError":
+                # A turn of this session is still running and changed it (spec: busy session message).
+                logger.warning("Session busy: an earlier turn is still running (target=%s)", mapper.current_target)
+                record.error = "StaleSessionError: session busy"
+                yield _sse({"type": "error", "content": BUSY_SESSION_MESSAGE})
+                yield _sse(done)
+                return
             if not mapper.domain_events_seen and _is_retryable(error) and attempt < _MAX_RETRIES - 1:
                 await asyncio.sleep(_RETRY_DELAYS[attempt])
                 continue
@@ -234,6 +241,9 @@ async def _run_turn(session: Session, user_message: str, record: _TurnRecord, do
         yield _sse(done)
         _schedule_memory_save(session.user_id, session.session_id)
         return
+
+
+BUSY_SESSION_MESSAGE = "I'm still finishing your previous request. Please try again in a moment."
 
 
 class _Retry(Exception):

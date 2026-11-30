@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from api.a2ui import ROOT_ID, SEND_FUNCTION, build_surface
+from api.a2ui import ROOT_ID, SEND_FUNCTION, build_surface, surface_id_for
 
 CATALOG = json.loads((Path(__file__).resolve().parents[1] / "server" / "a2ui" / "catalog.json").read_text())
 COMPONENTS = CATALOG["components"]
@@ -135,7 +135,8 @@ def _all_text(surface):
 def test_surfaces_are_valid_against_the_catalog(tool, response, kind):
     surface = build_surface(tool, response)
     assert surface is not None and surface["kind"] == kind
-    assert surface["surface_id"].startswith(f"{tool}-")
+    # Carts, quotes and orders are keyed on their id (one surface per entity); others on the tool.
+    assert surface["surface_id"].startswith((f"{tool}-", f"{kind}-"))
     assert surface["operations"][0]["createSurface"]["surfaceId"] == surface["surface_id"]
     _assert_valid(surface)
     _assert_buttons(surface)
@@ -450,3 +451,41 @@ def test_contact_card_prefills_and_validates_only_on_save():
     order = build_surface("create_order", {"success": False, "error": "contact_email_required"},
                           {"customer_context": {"contact": {"name": "Sam", "email": "bad"}}})
     assert order["operations"][0]["createSurface"]["dataModel"]["contact"]["email"] == "bad"
+
+
+# --- one surface per cart, quote and order; add-on quote card (spec: generative-ui) ---------------------
+
+
+def test_cart_quote_and_order_surfaces_are_keyed_on_their_id():
+    assert surface_id_for("generate_offer_quote", {"offer_id": "OFF-1", "total_price": 1}) == "quote-OFF-1"
+    assert surface_id_for("get_quote_details", {"quote": {"offer_id": "OFF-1"}}) == "quote-OFF-1"
+    assert surface_id_for("add_to_cart", {"cart": {"cart_id": "CART-1"}, "cart_id": "CART-1"}) == "cart-CART-1"
+    assert surface_id_for("create_order", {"order_id": "ORD-1"}) == "order-ORD-1"
+    assert surface_id_for("check_availability", {"slots": []}).startswith("check_availability-")
+
+
+_ADD_ON = {
+    "offer_id": "OFF-5FD92F2279", "company_name": "Mouseboy Inc", "term_months": 36, "quote_type": "add_on",
+    "items": [{"product_id": "SDWAN-PRO", "product_name": "SD-WAN Professional", "quantity": 1,
+               "price_points": {"unit_price": 399.0}, "final_price": 323.19}],
+    "total_discount": 75.81, "total_price": 323.19, "monthly_total": 323.19, "yearly_total": 3878.28,
+    "existing_monthly_total": 266.75, "combined_monthly_total": 589.94, "already_has": ["FIB-1G"],
+}
+
+
+def test_add_on_quote_shows_current_and_new_monthly_totals():
+    surface = build_surface("generate_offer_quote", _ADD_ON)
+    _assert_valid(surface)
+    texts = json.dumps(surface["operations"])
+    assert "Your add-on quote for Mouseboy Inc" in texts
+    assert "Current services" in texts and "$266.75" in texts
+    assert "New monthly total" in texts and "$589.94" in texts
+    assert "Already on your account: FIB-1G." in texts
+    assert "Business Fiber" not in texts  # only the new product is listed
+
+
+def test_ordered_quote_takes_no_more_plans():
+    from api.a2ui import _offer_id
+
+    assert _offer_id({"offer_context": {"offer_id": "OFF-1"}}) == "OFF-1"
+    assert _offer_id({"offer_context": {"offer_id": "OFF-1", "status": "ordered"}}) is None

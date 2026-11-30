@@ -62,7 +62,7 @@ Schema lives in `db/migrations/001_sales_schema.sql`; the agent never creates ta
 | Tool | Signature | Tables | Purpose |
 |------|-----------|--------|---------|
 | `find_best_bundle_offer` | `(items, term_months, bant_score) → Dict` | — | Discount rates + deterministic offer id |
-| `generate_offer_quote` | `(items, term_months, bant_score, customer_id, company_name, customer_email) → Dict` | `quotes` UPSERT, `notifications` INSERT | Itemized quote; persists it; enqueues `quote_confirmation` |
+| `generate_offer_quote` | `(items, term_months?, bant_score, customer_id, company_name, customer_email) → Dict` | `quotes` UPSERT, `notifications` INSERT | Itemized quote (add-on quote for a customer with existing services); persists it; enqueues `quote_confirmation` |
 | `get_existing_quotes` | `(company_name, customer_id) → Dict` | `quotes` SELECT | Active quotes for a returning customer |
 | `get_quote_details` | `(offer_id) → Dict` | `quotes` SELECT | Full quote by id |
 
@@ -78,6 +78,7 @@ Discount layers (applied sequentially per item):
 ### Journey context and outputs
 
 - `generate_offer_quote` reads `customer_context` (customer_id, company_name) from state when the model omits them.
+- **Add-on quotes** (spec: agent-services "Add-on quotes for existing customers"): `sales_common.repositories.customer_services.existing_services(customer_id)` lists the products of the customer's open and fulfilled orders. When it is not empty, requested products they already have are dropped (`already_has`; nothing left → `error: already_has_products`), the bundle rate is computed over existing + new product families and applied to the new lines only, an omitted `term_months` defaults to the existing term (else 12), and the response adds `quote_type: "add_on"`, `existing_services[]`, `existing_monthly_total` and `combined_monthly_total`. The quote's own totals cover only the new lines, so the order charges only the add-on. A hashed offer id whose quote is already `ordered` is re-issued, so an ordered quote is never reopened by the upsert. The prompt accumulates plans only onto an active (not ordered) quote.
 - It writes `offer_context` = `{offer_id, customer_id, company_name, items, term_months, total_price, monthly_total, total_discount}`; `export_context_delta` returns it to the gateway as `_context_update.offer_context`.
 - Response fields used by the UI (`QuoteCard.jsx`): `offer_id`, `items[]` (product_id, product_name, quantity, price_points, discount, discount_detail, final_price), `subtotal`, `discount_breakdown[]`, `total_discount`, `total_price`, `monthly_total`, `yearly_total`, `term_months`, and `notification_sent` (`{type, recipient, quote_id, notification_id, status}`) when a confirmation was enqueued. The response also carries `bant_score`, which `save_quote` persists to `quotes.bant_score`.
 
