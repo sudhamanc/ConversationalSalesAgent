@@ -7,11 +7,15 @@ for deterministic handoffs)::
     START -> prepare_turn --fast--> dispatch
                           --llm---> route_intent -> dispatch
     dispatch --<agent>--> <agent node> -> handoff_policy
-    handoff_policy --serviceability_agent|order_agent|service_fulfillment_agent|payment_agent--> <agent node>   (<= 2 hops)
+    handoff_policy --serviceability|order|fulfillment|payment|product|offer agent--> <agent node>   (<= 3 hops)
     handoff_policy --end--> finish_turn
 
+``dispatch`` sends product/offer/order turns to discovery while no service location
+is known and records ``pending_request``; the request resumes after a serviceable
+coverage check.
+
 State written here (session scope unless noted):
-    turn_user_message, handoff_hops, last_agent, last_reply, transcript,
+    turn_user_message, handoff_hops, last_agent, last_reply, transcript, pending_request,
     appointment_confirmed_order, order_created_order, order_waiting_for_contact, registration_waiting_for_contact, payment_completed_order (set by ContextBridgePlugin),
     offer_context (when the customer names one of their active quotes),
     user:customer_id, user:company_name (user scope, visible to later sessions)
@@ -41,12 +45,42 @@ from .registry import AGENT_NAMES, AGENTS, FALLBACK_AGENT, GREETING_AGENT
 
 logger = logging.getLogger("superagent.workflow")
 
-MAX_HANDOFF_HOPS = 2
+MAX_HANDOFF_HOPS = 3
 MAX_TRANSCRIPT_CHARS = 2000
 MAX_REPLY_EXCERPT = 400
 MAX_MEMORIES = 5
 PAYMENT_DONE_STATUSES = {"completed", "approved", "captured"}
 PAYABLE_ORDER_STATUSES = {None, "", "pending_payment", "draft"}
+
+#: Agents whose answers depend on the service location (spec: conversation-orchestration,
+#: location before plans, prices and orders).
+LOCATION_GATED_AGENTS = frozenset({"product_agent", "offer_management_agent", "order_agent"})
+#: Agents a pending request can resume with after the coverage check.
+RESUMABLE_AGENTS = LOCATION_GATED_AGENTS
+PENDING_KEY = "pending_request"
+_ZIP_RE = re.compile(r"\b\d{5}(?:-\d{4})?\b")
+#: A knowledge question: what a service is, how it works, how two compare.
+_KNOWLEDGE_RE = re.compile(
+    r"^\s*(?:(?:can|could) you\s+)?(?:what(?:'s| is| are| does| do)\b|how (?:does|do|is|are)\b|explain\b|"
+    r"tell me (?:what|how)\b|define\b|meaning of\b|(?:what'?s? (?:is )?)?the difference between\b|"
+    r"difference between\b|is (?:there a )?difference\b)",
+    re.IGNORECASE,
+)
+#: Words that ask for what is sold at an address (plans, prices, availability).
+_LOCAL_OFFER_RE = re.compile(
+    r"\b(?:plans?|price[sd]?|pricing|cost[s]?|how much|offers?|offering|options?|packages?|bundles?|"
+    r"quotes?|availab\w*|sell|buy|order|deals?|promotions?|tiers?|speeds? (?:do|can) (?:you|i)|"
+    r"(?:do|can) (?:you|i) (?:get|have)|in my area|near me|my (?:address|office|location|business))\b",
+    re.IGNORECASE,
+)
+
+LOCATION_NOTE = (
+    "[Gateway note: plans, prices and availability depend on the service location, and this customer "
+    "has not given one yet. Do not answer the request above yet. In one short message, say that plans "
+    "and pricing vary by location and ask for their business name, the service address (street, city, "
+    "state, ZIP) and their contact name, email and phone. Their request is answered automatically once "
+    "the address is checked.]"
+)
 
 _GREETINGS = frozenset(
     {
@@ -115,6 +149,73 @@ def journey_flags(state: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def is_general_product_question(message: str) -> bool:
+    """True for a product knowledge question whose answer is the same everywhere.
+
+    "What is SD-WAN?" or "How does UCaaS work?" skip the location gate; anything
+    naming plans, prices, offers, options or availability does not (spec:
+    conversation-orchestration, location before plans, prices and orders).
+    """
+    text = (message or "").strip()
+    return bool(text) and bool(_KNOWLEDGE_RE.match(text)) and not _LOCAL_OFFER_RE.search(text)
+
+
+def location_known(state: Mapping[str, Any]) -> bool:
+    """True when the session knows where the customer wants service."""
+    if state.get("serviceability_context"):
+        return True
+    address = (state.get("customer_context") or {}).get("address") or {}
+    return bool(str(address.get("zip_code") or "").strip()) if isinstance(address, Mapping) else False
+
+
+def _checked_zip(state: Mapping[str, Any]) -> str:
+    svc = state.get("serviceability_context") or {}
+    address = svc.get("service_address") if isinstance(svc.get("service_address"), Mapping) else {}
+    return str(address.get("zip_code") or "").strip()
+
+
+def coverage_summary(svc: Mapping[str, Any]) -> str:
+    """One line describing a stored coverage result, for handoff messages and notes."""
+    address = svc.get("service_address") if isinstance(svc.get("service_address"), Mapping) else {}
+    where = ", ".join(
+        str(p) for p in (address.get("street"), address.get("city"),
+                         f"{address.get('state') or ''} {address.get('zip_code') or ''}".strip()) if p
+    ) or "the customer's address"
+    if not svc.get("is_serviceable"):
+        return f"{where} is not serviceable"
+    parts = [f"{where} is serviceable"]
+    if svc.get("infrastructure_type"):
+        parts.append(f"network {svc['infrastructure_type']}")
+    if svc.get("max_speed_mbps"):
+        parts.append(f"up to {svc['max_speed_mbps']} Mbps")
+    products = [str(p) for p in svc.get("available_products") or []]
+    if products:
+        parts.append("internet plans sold there: " + ", ".join(products))
+    return "; ".join(parts)
+
+
+def stored_coverage_note(state: Mapping[str, Any], message: str) -> Optional[str]:
+    """Note for serviceability_agent when the customer's address was already checked.
+
+    ``None`` when nothing was checked, the check was for another ZIP than the
+    customer's, or the message names a different ZIP (spec: checked addresses are
+    not re-checked).
+    """
+    svc = state.get("serviceability_context") or {}
+    checked = _checked_zip(state)
+    if not svc or not checked:
+        return None
+    customer_zip = str(((state.get("customer_context") or {}).get("address") or {}).get("zip_code") or "").strip()
+    if customer_zip and customer_zip != checked:
+        return None
+    if any(z[:5] != checked for z in _ZIP_RE.findall(message or "")):
+        return None
+    return (
+        f"[Gateway note: coverage was already checked this session: {coverage_summary(svc)}. "
+        "Answer from this result and do not call your tools again unless the customer gives a different address.]"
+    )
+
+
 def append_transcript(transcript: str, speaker: str, text: str) -> str:
     line = f"{speaker}: {' '.join((text or '').split())}"
     combined = f"{transcript}\n{line}" if transcript else line
@@ -136,6 +237,22 @@ class Handoff:
     target: str
     message: str
     clear_keys: tuple[str, ...] = ()
+
+
+def _resume_pending(state: Mapping[str, Any]) -> Optional[Handoff]:
+    """Handoff to the agent a ``pending_request`` waited for, once the address is serviceable."""
+    pending = state.get(PENDING_KEY)
+    svc = state.get("serviceability_context") or {}
+    if not isinstance(pending, Mapping) or pending.get("target") not in RESUMABLE_AGENTS or not svc.get("is_serviceable"):
+        return None
+    return Handoff(
+        target=pending["target"],
+        message=(
+            f"The customer asked earlier: \"{pending.get('message') or ''}\". Their service address is now "
+            f"checked: {coverage_summary(svc)}. Answer that request now, for this address."
+        ),
+        clear_keys=(PENDING_KEY,),
+    )
 
 
 def evaluate_handoff(state: Mapping[str, Any], last_agent: str, hops: int) -> Optional[Handoff]:
@@ -174,6 +291,15 @@ def evaluate_handoff(state: Mapping[str, Any], last_agent: str, hops: int) -> Op
                 message="Check service availability for this address: " + json.dumps(payload),
                 clear_keys=("registration_waiting_for_contact",) if waiting else (),
             )
+
+    if last_agent == "serviceability_agent" or (
+        last_agent == "discovery_agent" and not unacknowledged_returning_customer(state)
+    ):
+        # Coverage just checked, or discovery identified a customer whose address was
+        # already checked (reused result): resume the request that waited for a location.
+        resume = _resume_pending(state)
+        if resume:
+            return resume
 
     if last_agent == "order_agent":
         order_id = state.get("order_created_order")
@@ -301,12 +427,39 @@ async def prepare_turn(ctx: Context, node_input: str):
     return Event(output=router_input, route="llm", state=state)
 
 
+def gate_dispatch(state: Mapping[str, Any], target: str, message: str) -> tuple[str, str, dict[str, Any]]:
+    """Apply the location gate and the stored-coverage note (spec: conversation-orchestration).
+
+    Returns ``(target, outbound message, extra state)``. Plans, prices and orders
+    wait for a location: those turns go to discovery with a note, and the request
+    is kept as ``pending_request`` to resume after the coverage check. General
+    product questions (``is_general_product_question``) go straight to product_agent.
+    """
+    if target in LOCATION_GATED_AGENTS and not location_known(state):
+        if target == "product_agent" and is_general_product_question(message):
+            return target, message, {}  # same answer everywhere; any pending request stays
+        logger.info("No service location yet: %s request goes to discovery first", target)
+        return (
+            "discovery_agent",
+            f"{message}\n\n{LOCATION_NOTE}",
+            {PENDING_KEY: {"target": target, "message": message}},
+        )
+    if target in LOCATION_GATED_AGENTS and state.get(PENDING_KEY):
+        return target, message, {PENDING_KEY: None}  # the customer moved on; nothing left to resume
+    if target == "serviceability_agent":
+        note = stored_coverage_note(state, message)
+        if note:
+            return target, f"{message}\n\n{note}", {}
+    return target, message, {}
+
+
 def dispatch(ctx: Context, node_input: Any):
     """Validate the routing decision and send the user's message to that agent."""
-    target = normalize_target(node_input)
-    logger.info("Routing turn to %s", target)
+    routed = normalize_target(node_input)
     message = ctx.state.get("turn_user_message", "")
-    return Event(output=message, route=target, state={"last_agent": target, OUTBOUND_MESSAGE_KEY: message})
+    target, outbound, extra = gate_dispatch(ctx.state, routed, message)
+    logger.info("Routing turn to %s", target)
+    return Event(output=message, route=target, state={"last_agent": target, OUTBOUND_MESSAGE_KEY: outbound, **extra})
 
 
 class HandoffPolicyNode(Node):
@@ -325,6 +478,12 @@ class HandoffPolicyNode(Node):
             if returning_id:
                 logger.info("Returning customer %s acknowledged; serviceability handoff deferred", returning_id)
                 state[ACK_KEY] = returning_id
+        svc = ctx.state.get("serviceability_context") or {}
+        if (
+            handoff is None and last_agent == "serviceability_agent" and ctx.state.get(PENDING_KEY)
+            and svc and not svc.get("is_serviceable")
+        ):
+            state[PENDING_KEY] = None  # the reply explains the result; nothing to resume
         if handoff is None:
             yield Event(output=reply, route="end", state=state)
             return
@@ -395,6 +554,8 @@ def build_workflow(agents: Mapping[str, BaseAgent], router_model) -> Workflow:
                 "service_fulfillment_agent": agents["service_fulfillment_agent"],
                 "order_agent": agents["order_agent"],
                 "payment_agent": agents["payment_agent"],
+                "product_agent": agents["product_agent"],
+                "offer_management_agent": agents["offer_management_agent"],
                 "end": finish_turn,
             },
         )

@@ -1,9 +1,14 @@
 from super_agent.workflow import (
     MAX_HANDOFF_HOPS,
+    PENDING_KEY,
     append_transcript,
     evaluate_handoff,
+    gate_dispatch,
+    is_general_product_question,
     is_pure_greeting,
+    location_known,
     normalize_target,
+    stored_coverage_note,
 )
 
 CUSTOMER = {"customer_id": "C1", "company_name": "Crane", "address": {"street": "1 A St", "city": "X", "state": "PA", "zip_code": "19103"}}
@@ -247,7 +252,7 @@ def test_no_provisioning_handoff_when_dispatched_or_unscheduled():
     assert evaluate_handoff(_paid(None), "payment_agent", 0) is None
     no_payment = {"order_context": {"installation": {"status": "scheduled"}}}
     assert evaluate_handoff(no_payment, "payment_agent", 0) is None
-    assert evaluate_handoff(_paid("scheduled"), "payment_agent", 2) is None  # hop limit
+    assert evaluate_handoff(_paid("scheduled"), "payment_agent", MAX_HANDOFF_HOPS) is None  # hop limit
 
 
 def test_plugin_records_completed_payment():
@@ -255,3 +260,109 @@ def test_plugin_records_completed_payment():
     assert _plugin_event("process_payment", paid)["payment_completed_order"] == "ORD-1"
     declined = {"success": False, "order_id": "ORD-1", "status": "declined"}
     assert "payment_completed_order" not in _plugin_event("process_payment", declined)
+
+
+# --- location first (spec: location-first-journey) ----------------------------
+
+SVC = {"is_serviceable": True, "infrastructure_type": "FTTP", "max_speed_mbps": 5000,
+       "available_products": ["FIB-1G", "FIB-5G"],
+       "service_address": {"street": "213 Main Street", "city": "Philadelphia", "state": "PA", "zip_code": "19103"}}
+PLANS_Q = "What are your current internet, security and voice plans?"
+
+
+def test_hop_limit_is_three():
+    assert MAX_HANDOFF_HOPS == 3
+
+
+def test_location_known():
+    assert not location_known({})
+    assert not location_known({"customer_context": {"customer_id": "C1", "address": {}}})
+    assert location_known({"customer_context": CUSTOMER})
+    assert location_known({"serviceability_context": SVC})
+
+
+def test_plans_without_location_go_to_discovery_first():
+    for target in ("product_agent", "offer_management_agent", "order_agent"):
+        routed, outbound, extra = gate_dispatch({}, target, PLANS_Q)
+        assert routed == "discovery_agent"
+        assert outbound.startswith(PLANS_Q) and "business name" in outbound and "email" in outbound
+        assert extra == {PENDING_KEY: {"target": target, "message": PLANS_Q}}
+
+
+def test_no_gate_with_location_or_for_other_agents():
+    assert gate_dispatch({"serviceability_context": SVC}, "product_agent", PLANS_Q) == ("product_agent", PLANS_Q, {})
+    assert gate_dispatch({}, "faq_agent", "support hours?") == ("faq_agent", "support hours?", {})
+    assert gate_dispatch({}, "discovery_agent", "We're Crane") == ("discovery_agent", "We're Crane", {})
+
+
+def test_general_product_questions_are_recognized():
+    for message in (
+        "What is SD-WAN?",
+        "How does UCaaS work?",
+        "What's the difference between fiber and coax?",
+        "Explain DOCSIS 3.1",
+        "Can you explain what FTTP means?",
+        "What does SD-WAN Enterprise include?",
+    ):
+        assert is_general_product_question(message), message
+    for message in (
+        PLANS_Q,
+        "What security options do you offer?",
+        "What is the price of Fiber 5 Gbps?",
+        "Is fiber available at my office?",
+        "Tell me about your security plans",
+        "Show me internet plans",
+        "How much is SD-WAN Enterprise?",
+        "What internet speeds can I get?",
+        "",
+    ):
+        assert not is_general_product_question(message), message
+
+
+def test_general_product_question_skips_the_gate_and_keeps_pending():
+    assert gate_dispatch({}, "product_agent", "What is SD-WAN?") == ("product_agent", "What is SD-WAN?", {})
+    pending = {PENDING_KEY: {"target": "product_agent", "message": PLANS_Q}}
+    assert gate_dispatch(pending, "product_agent", "How does UCaaS work?")[2] == {}
+    # only product knowledge is exempt: quotes and orders still wait for the address
+    assert gate_dispatch({}, "offer_management_agent", "What is a term discount?")[0] == "discovery_agent"
+
+
+def test_gated_target_with_location_clears_a_stale_pending_request():
+    state = {"serviceability_context": SVC, PENDING_KEY: {"target": "product_agent", "message": "x"}}
+    assert gate_dispatch(state, "offer_management_agent", "quote FIB-5G")[2] == {PENDING_KEY: None}
+
+
+def test_pending_request_resumes_after_serviceable_check():
+    state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
+             PENDING_KEY: {"target": "product_agent", "message": PLANS_Q}}
+    h = evaluate_handoff(state, "serviceability_agent", 1)
+    assert h.target == "product_agent" and PLANS_Q in h.message
+    assert "FIB-5G" in h.message and "FTTP" in h.message
+    assert h.clear_keys == (PENDING_KEY,)
+
+
+def test_pending_request_waits_when_not_serviceable_or_unchecked():
+    pending = {PENDING_KEY: {"target": "order_agent", "message": "place my order"}}
+    assert evaluate_handoff({**pending, "serviceability_context": {"is_serviceable": False}}, "serviceability_agent", 1) is None
+    assert evaluate_handoff(pending, "serviceability_agent", 1) is None
+
+
+def test_pending_request_resumes_after_discovery_when_address_already_checked():
+    state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
+             PENDING_KEY: {"target": "offer_management_agent", "message": "quote fiber"}}
+    assert evaluate_handoff(state, "discovery_agent", 0).target == "offer_management_agent"
+
+
+def test_discovery_still_checks_coverage_before_resuming():
+    state = {"customer_context": CUSTOMER, PENDING_KEY: {"target": "product_agent", "message": PLANS_Q}}
+    assert evaluate_handoff(state, "discovery_agent", 0).target == "serviceability_agent"
+
+
+def test_stored_coverage_note_for_the_checked_zip_only():
+    state = {"customer_context": CUSTOMER, "serviceability_context": SVC}
+    note = stored_coverage_note(state, "is service available at my office?")
+    assert note and "already checked" in note and "19103" in note
+    assert stored_coverage_note(state, "can you check 100 Pine St, Hartford CT 06103?") is None
+    assert stored_coverage_note({"customer_context": CUSTOMER}, "is service available?") is None
+    routed, outbound, _ = gate_dispatch(state, "serviceability_agent", "is service available?")
+    assert routed == "serviceability_agent" and "already checked" in outbound

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from random import uniform
 from typing import Any, List, Optional
 
@@ -198,11 +199,35 @@ def activate_service(
     }
 
 
+#: Download / upload Mbps of the catalog's internet plans, matched by name.
+_PLAN_SPEEDS = (
+    (re.compile(r"fiber\s*10\s*gbps", re.I), (10000, 10000)),
+    (re.compile(r"fiber\s*5\s*gbps", re.I), (5000, 5000)),
+    (re.compile(r"fiber\s*1\s*gbps", re.I), (1000, 1000)),
+    (re.compile(r"internet\s*1\s*gbps", re.I), (1000, 100)),
+    (re.compile(r"internet\s*500\s*mbps", re.I), (500, 50)),
+    (re.compile(r"internet\s*200\s*mbps", re.I), (200, 20)),
+)
+
+
+def plan_speeds(service_type: Any) -> Optional[tuple[int, int]]:
+    """(download, upload) Mbps of the internet plan named in ``service_type``, or None."""
+    text = str(service_type or "")
+    for pattern, speeds in _PLAN_SPEEDS:
+        if pattern.search(text):
+            return speeds
+    return None
+
+
 def run_service_tests(
     circuit_id: str,
     test_types: Optional[List[str]] = None,
+    tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Runs service tests to verify connectivity and performance (simulated).
+
+    Speed results are 93-98% of the ordered internet plan's speeds
+    (``order_context.service_type``), or 900-980 Mbps when the plan is unknown.
 
     Args:
         circuit_id: Circuit identifier
@@ -214,14 +239,18 @@ def run_service_tests(
     """
     if test_types is None:
         test_types = ["speed_test", "latency_test", "packet_loss_test", "connectivity_test"]
+    speeds = plan_speeds(state_dict(tool_context, "order_context").get("service_type"))
     tests: dict[str, Any] = {}
     for test_type in test_types:
         if test_type == "speed_test":
-            tests["speed_test"] = {
-                "download_mbps": round(uniform(900, 980), 2),
-                "upload_mbps": round(uniform(900, 980), 2),
-                "passed": True,
-            }
+            if speeds:
+                down, up = speeds
+                result = {"download_mbps": round(down * uniform(0.93, 0.98), 2),
+                          "upload_mbps": round(up * uniform(0.93, 0.98), 2),
+                          "plan_download_mbps": down, "plan_upload_mbps": up}
+            else:
+                result = {"download_mbps": round(uniform(900, 980), 2), "upload_mbps": round(uniform(900, 980), 2)}
+            tests["speed_test"] = {**result, "passed": True}
         elif test_type == "latency_test":
             tests["latency_test"] = {
                 "latency_ms": round(uniform(5, 15), 2),

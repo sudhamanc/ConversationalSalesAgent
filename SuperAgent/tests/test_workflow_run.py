@@ -117,8 +117,36 @@ async def test_no_payment_handoff_when_already_paid():
     assert "payment_agent" not in authors
 
 
+LOCATED = {"serviceability_context": {"is_serviceable": True, "service_address": {"zip_code": "19103"}}}
+
+
 async def test_quote_context_update_reaches_gateway_state():
-    runner, ss, session, _ = await _setup("offer_management_agent")
+    runner, ss, session, _ = await _setup("offer_management_agent", dict(LOCATED))
     await _turn(runner, session, "Give me a quote for FIB-1G")
     s = await ss.get_session(app_name=runner.app_name, user_id="web:u1", session_id=session.id)
     assert s.state["offer_context"]["offer_id"] == "OFF-1"
+
+
+async def test_plans_wait_for_location_then_resume_in_the_registration_turn():
+    """Spec: conversation-orchestration, location before plans and pending request resumes."""
+    from fakes import SCRIPTS
+
+    asks = ([{"text": "Plans vary by location. What's your business name, address and contact?"}],
+            SCRIPTS["discovery_agent"][1])
+    agents = build_fake_agents({"discovery_agent": asks})
+    app = build_gateway_app(agents=agents, router_model=router("product_agent"))
+    ss = InMemorySessionService()
+    runner = Runner(app=app, session_service=ss)
+    session = await ss.create_session(app_name=app.name, user_id="web:u1", state={})
+
+    authors = [a for a, _ in _texts(await _turn(runner, session, "What are your internet and voice plans?"))]
+    assert authors == ["discovery_agent"]
+    s = await ss.get_session(app_name=runner.app_name, user_id="web:u1", session_id=session.id)
+    assert s.state["pending_request"] == {"target": "product_agent", "message": "What are your internet and voice plans?"}
+
+    # The customer gives company, address and contact; discovery registers them.
+    agents["discovery_agent"].model.steps = SCRIPTS["discovery_agent"][0]
+    authors = [a for a, _ in _texts(await _turn(runner, s, "We're Crane.io at 123 Main St, Philadelphia PA 19103"))]
+    assert authors == ["discovery_agent", "serviceability_agent", "product_agent"]
+    s = await ss.get_session(app_name=runner.app_name, user_id="web:u1", session_id=session.id)
+    assert not s.state.get("pending_request")

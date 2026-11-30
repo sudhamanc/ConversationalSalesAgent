@@ -211,6 +211,8 @@ async def _run_turn(session: Session, user_message: str, record: _TurnRecord, do
             return
 
         # --- turn completed ---
+        for payload in mapper.finish():
+            yield _sse(payload)
         if not mapper.sent_text:
             logger.warning("Empty response from workflow; sending fallback text")
             yield _sse({"type": "token", "content": _FALLBACK_TEXT, "author": "agent"})

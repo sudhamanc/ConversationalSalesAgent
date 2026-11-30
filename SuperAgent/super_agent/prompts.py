@@ -35,7 +35,9 @@ Agents:
   "show me products", "yes" right after serviceability listed available products, or wanting
   to add more products after order_agent offered more.
 - offer_management_agent: ANY pricing, quote, cost, discount, term (12/24/36 months), total
-  price, "how much", saving/emailing a quote. Never ask; route directly.
+  price, "how much", saving/emailing a quote. Never ask; route directly. Also when the customer
+  names the plans they want ("I'd like Fiber 5 Gbps, SD-WAN Enterprise and UCaaS", "I'd like a
+  quote for these plans: ...", "Please add these plans to my quote ...").
 - order_agent: buy, order, sign up, add/remove/view cart, checkout, modify or cancel an
   order, generate a contract, "proceed with this quote", confirmation after payment.
 - service_fulfillment_agent: schedule/reschedule installation, available install dates,
@@ -56,7 +58,9 @@ Rules, in priority order:
    "This is <Company>"), with or without an address -> discovery_agent. Example: "We're
    Crane.io at 123 Main St, Philadelphia PA 19103" -> discovery_agent.
 3. Explicit serviceability phrases -> serviceability_agent.
-4. Explicit pricing/quote phrases -> offer_management_agent.
+4. Explicit pricing/quote phrases, or the customer choosing specific named plans ->
+   offer_management_agent. Example: "I would like Fiber 5 Gbps, SD WAN Enterprise and Unified
+   Communications (UCaaS)" -> offer_management_agent.
 5. Short follow-ups ("yes", "no", "ok", "that's all", a number, a date, card details) answer
    the question in last_reply: route to last_agent unless the journey rules in the agent
    list above clearly move the flow forward.

@@ -151,8 +151,12 @@ def _assert_buttons(surface, required=True):
     for button in buttons:
         call = button["onClick"]["functionCall"]
         assert call["@call"] == SEND_FUNCTION
-        assert call["args"]["message"].strip()
-        assert "[" not in call["args"]["message"], "a click sends immediately, so no placeholders"
+        message = call["args"]["message"]
+        if isinstance(message, dict):  # filled in from the surface's data model on click
+            assert message["@call"] == "formatString" and "${/" in message["args"]["value"]
+            message = message["args"]["value"]
+        assert message.strip()
+        assert "[" not in message, "a click sends immediately, so no placeholders"
         _assert_send_args(surface, button)
     if required:
         assert any(b.get("variant") == "primary" for b in buttons)
@@ -350,3 +354,99 @@ def test_no_registration_card_when_contact_is_on_file():
     state = {"customer_context": {"customer_id": "C1", "contact": {"email": "jane@crane.io"}}}
     assert build_surface("add_new_company", {"success": True, "customer_id": "C1"}, state) is None
     assert build_surface("create_order", {"success": False, "error": "order_save_failed"}) is None
+
+
+# --- location-first-journey: plan picker, delivery line, contact once ----------------
+
+def _picker(surface):
+    [picker] = [n for n in _nodes(surface) if n["component"] == "ChoicePicker"]
+    return picker
+
+
+def _message(button):
+    message = button["onClick"]["functionCall"]["args"]["message"]
+    return message["args"]["value"] if isinstance(message, dict) else message
+
+
+def test_product_list_is_a_multi_select_plan_picker():
+    surface = build_surface("list_available_products", _mcp(PRODUCTS))
+    picker = _picker(surface)
+    assert picker["variant"] == "multipleSelection" and picker["value"] == {"@path": "/plans"}
+    assert [o["value"] for o in picker["options"]] == [
+        "Fiber 1 Gbps (FIB-1G)", "Fiber 5 Gbps (FIB-5G)", "Cable 500 Mbps (COAX-500M)"]
+    assert picker["options"][2]["description"] == "HFC · 500 Mbps / 50 Mbps"
+    assert surface["operations"][0]["createSurface"]["dataModel"] == {"plans": []}
+    by_label = {b["label"]: b for b in _buttons(surface)}
+    assert list(by_label) == ["Quote selected plans", "Compare selected", "Help me choose"]
+    assert _message(by_label["Quote selected plans"]) == "I'd like a quote for these plans: ${/plans}."
+    assert _message(by_label["Compare selected"]) == "Please compare these plans: ${/plans}."
+    for label in ("Quote selected plans", "Compare selected"):
+        [check] = by_label[label]["checks"]
+        assert check["condition"] == {"@call": "required", "args": {"value": {"@path": "/plans"}}}
+    assert "checks" not in by_label["Help me choose"]
+    assert "$" not in json.dumps([o for o in picker["options"]]), "no prices"
+
+
+def test_plan_picker_adds_to_an_existing_quote():
+    surface = build_surface("list_available_products", _mcp(PRODUCTS), {"offer_context": {"offer_id": "OFF-9"}})
+    [primary] = [b for b in _buttons(surface) if b.get("variant") == "primary"]
+    assert primary["label"] == "Add selected to my quote"
+    assert _message(primary) == "Please add these plans to my quote OFF-9: ${/plans}."
+
+
+def test_merged_product_lists_keep_one_surface_id():
+    from api.a2ui import merge_product_lists
+
+    voice = {"products": [{"product_id": "VOICE-BAS", "product_name": "Business Voice Basic", "category": "Voice"}],
+             "category": "Voice"}
+    sdwan = {"products": [{"product_id": "SDWAN-ENT", "product_name": "SD-WAN Enterprise", "category": "SD-WAN"},
+                          {"product_id": "VOICE-BAS", "product_name": "Business Voice Basic", "category": "Voice"}],
+             "category": "SD-WAN"}
+    merged = merge_product_lists(voice, sdwan)
+    assert [p["product_id"] for p in merged["products"]] == ["VOICE-BAS", "SDWAN-ENT"]
+    assert merged["category"] is None
+    surface = build_surface("list_available_products", merged, surface_id="list_available_products-abc")
+    assert surface["surface_id"] == "list_available_products-abc"
+    assert "Voice & SD-WAN plans" in _all_text(surface)
+    _assert_valid(surface)
+    _assert_buttons(surface)
+
+
+def test_product_detail_adds_to_an_existing_quote():
+    detail = {"product_id": "SDWAN-ENT", "product_name": "SD-WAN Enterprise", "category": "SD-WAN"}
+    labels = [b["label"] for b in _buttons(build_surface("get_product_by_id", detail, {"offer_context": {"offer_id": "OFF-9"}}))]
+    assert labels[0] == "Add SD-WAN Enterprise to my quote"
+    assert [b["label"] for b in _buttons(build_surface("get_product_by_id", detail))][0] == "Quote SD-WAN Enterprise"
+
+
+def test_quote_states_the_delivery_email():
+    state = {"customer_context": {"customer_id": "C1", "contact": {"name": "Sam", "email": "sam@bhubhu.com"}}}
+    surface = build_surface("generate_offer_quote", QUOTE, state)
+    text = _all_text(surface)
+    assert "We'll email this quote to sam@bhubhu.com." in text
+    by_label = {b["label"]: _message(b) for b in _buttons(surface)}
+    assert by_label["Send to someone else"] == "Please send quote OFF-1 to someone else."
+    assert "Email it to me" not in by_label
+    without = {b["label"] for b in _buttons(build_surface("generate_offer_quote", QUOTE))}
+    assert "Email it to me" in without and "Send to someone else" not in without
+
+
+def test_serviceability_buttons_follow_an_existing_quote():
+    labels = [b["label"] for b in _buttons(build_surface("check_service_availability", _mcp(SERVICEABLE),
+                                                          {"offer_context": {"offer_id": "OFF-D11CDC2620"}}))]
+    assert labels == ["Place my order", "Change my plans"]
+    surface = build_surface("check_service_availability", _mcp(SERVICEABLE), {"offer_context": {"offer_id": "OFF-1"}})
+    assert _message(_buttons(surface)[0]) == "Please place my order for quote OFF-1."
+    assert [b["label"] for b in _buttons(build_surface("check_service_availability", _mcp(SERVICEABLE)))] == [
+        "Show plans", "Get a quote"]
+
+
+def test_contact_card_prefills_and_validates_only_on_save():
+    state = {"customer_context": {"customer_id": "C1", "contact": {"name": "Sam", "phone": "488-308-3777"}}}
+    surface = build_surface("add_new_company", {"success": True, "customer_id": "C1"}, state)
+    create = surface["operations"][0]["createSurface"]
+    assert create["dataModel"] == {"contact": {"name": "Sam", "email": "", "phone": "488-308-3777"}}
+    assert not any("checks" in n for n in create["components"] if n["component"] == "TextField")
+    order = build_surface("create_order", {"success": False, "error": "contact_email_required"},
+                          {"customer_context": {"contact": {"name": "Sam", "email": "bad"}}})
+    assert order["operations"][0]["createSurface"]["dataModel"]["contact"]["email"] == "bad"

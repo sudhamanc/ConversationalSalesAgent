@@ -370,6 +370,9 @@ export function ChatProvider({ children }) {
         // onA2UI — append an A2UI surface (spec: generative-ui) to the current assistant message
         (event) => {
           if (!event || !event.surface_id || !Array.isArray(event.operations)) return;
+          // A newer quote or cart replaces the earlier ones (spec: generative-ui,
+          // superseded quotes and carts close); runs before the new surface is added.
+          if (event.kind === "quote" || event.kind === "cart") closeSurfaces([event.kind], "Updated below");
           setMessages((prev) => {
             const updated = [...prev];
             const last = updated[updated.length - 1];

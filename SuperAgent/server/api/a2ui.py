@@ -38,9 +38,8 @@ SLOT_TOOLS = frozenset({"check_availability"})
 SCHEDULED_TOOLS = frozenset({"schedule_installation"})
 PAYMENT_METHOD_TOOLS = frozenset({"get_payment_methods"})
 PAYMENT_TOOLS = frozenset({"process_payment"})
-#: Most products listed (and buttons) in one surface.
-MAX_PRODUCTS = 6
-MAX_PRODUCT_BUTTONS = 3
+#: Most plans in one plan picker (the whole catalog has 16).
+MAX_PRODUCTS = 16
 MAX_SLOTS = 10
 #: Contract terms the offer service prices (pricing_tools: 12, 24 or 36 months).
 CONTRACT_TERMS = (12, 24, 36)
@@ -85,11 +84,13 @@ class _Surface:
             children=[self.caption(label), self.text(value, fontWeight="medium")],
         )
 
-    def button(self, label: str, message: str, primary: bool = False) -> str:
+    def button(self, label: str, message: Any, primary: bool = False, checks: Optional[list] = None) -> str:
+        """A Button that sends ``message`` (text, or a ``formatString`` call over the data model)."""
         return self.add(
             "Button",
             label=label,
             variant="primary" if primary else None,
+            checks=checks,
             onClick={"functionCall": {"@call": SEND_FUNCTION, "args": {"message": message}}},
         )
 
@@ -158,7 +159,7 @@ def _window_text(slot: dict) -> str:
     return WINDOW_NAMES.get(str(slot.get("window")), str(slot.get("window") or ""))
 
 
-def _payload(response: Any) -> Optional[dict]:
+def tool_payload(response: Any) -> Optional[dict]:
     """The tool's JSON object: a plain dict (FunctionTool) or an MCP CallToolResult."""
     if not isinstance(response, dict):
         return None
@@ -189,6 +190,22 @@ def _operations(surface_id: str, surface: _Surface) -> list[dict]:
 def _ctx(state: State, key: str) -> dict:
     value = (state or {}).get(key)
     return value if isinstance(value, dict) else {}
+
+
+def _offer_id(state: State) -> Optional[str]:
+    """The session's current quote id, if any."""
+    offer_id = _ctx(state, "offer_context").get("offer_id")
+    return str(offer_id) if offer_id else None
+
+
+def _contact(state: State) -> dict:
+    contact = _ctx(state, "customer_context").get("contact")
+    return contact if isinstance(contact, dict) else {}
+
+
+def _formatted(template: str) -> dict:
+    """A ``formatString`` call: ``${/path}`` values are filled in by the renderer on click."""
+    return {"@call": "formatString", "args": {"value": template}}
 
 
 # --- quote -----------------------------------------------------------------
@@ -226,12 +243,17 @@ def _quote(data: dict, state: State) -> Optional[_Surface]:
     children.append(s.label_value("Monthly total", _money(monthly)))
     if quote.get("yearly_total"):
         children.append(s.label_value("Yearly total", _money(quote["yearly_total"])))
+    email = str(_contact(state).get("email") or "").strip()
+    if email:
+        # The quote is emailed to the contact on file (spec: quote delivery is stated).
+        children.append(s.caption(f"We'll email this quote to {email}."))
     which = f"quote {offer_id}" + (f" ({term} months)" if term else "")
+    send = (("Send to someone else", f"Please send quote {offer_id} to someone else.") if email
+            else ("Email it to me", f"Please email me {which}."))
     children.append(s.buttons([("Accept quote", f"I'll take {which}. Please place my order.")]
                               + [(f"{t} months", f"Please re-quote {offer_id} on a {t}-month term.")
                                  for t in CONTRACT_TERMS if str(t) != term]
-                              + [("Add a service", f"I'd like to add another service to {which}."),
-                                 ("Email it to me", f"Please email me {which}.")]))
+                              + [("Add a service", f"I'd like to add another service to {which}."), send]))
     return s.card(children)
 
 
@@ -263,10 +285,18 @@ def _serviceability(data: dict, state: State) -> Optional[_Surface]:
         categories = [str(c) for c in data.get("available_product_categories") or []]
         if categories:
             children.append(s.label_value("Services", ", ".join(categories)))
-        children.append(s.buttons([
-            ("Show plans", "Show me the plans available at my address"),
-            ("Get a quote", "I'd like a quote for internet service at this address"),
-        ]))
+        offer_id = _offer_id(state)
+        if offer_id:
+            # Already quoted: the next step is the order, not another plan list (spec: coverage card follows the journey).
+            children.append(s.buttons([
+                ("Place my order", f"Please place my order for quote {offer_id}."),
+                ("Change my plans", "Show me the plans available at my address"),
+            ]))
+        else:
+            children.append(s.buttons([
+                ("Show plans", "Show me the plans available at my address"),
+                ("Get a quote", "I'd like a quote for internet service at this address"),
+            ]))
     else:
         children = [s.title_badge("Service is not available yet", "Not serviceable", "warning")]
         if address:
@@ -315,17 +345,61 @@ def _products(data: dict, state: State) -> Optional[_Surface]:
         return None
     shown = products[:MAX_PRODUCTS]
     s = _Surface()
-    rows = [[str(p["product_name"]), str(p.get("technology") or "-"), *_speeds(p)] for p in shown]
-    title = f"{data['category']} plans" if data.get("category") else "Available plans"
+    categories = list(dict.fromkeys(str(p.get("category")) for p in shown if p.get("category")))
+    if data.get("category"):
+        title = f"{data['category']} plans"
+    elif 1 < len(categories) <= 3:
+        title = " & ".join(categories) + " plans"
+    else:
+        title = "Available plans"
     more = len(products) - len(shown)
-    caption = f"{len(products)} plans" + (" at your address" if at_address else "") + (f" · showing {len(shown)}" if more > 0 else "")
-    children = [s.title(title), s.caption(caption),
-                s.add("Table", columns=["Plan", "Technology", "Download", "Upload"], rows=rows)]
-    children.append(s.buttons(
-        [(f"Quote {p['product_name']}", f"I'd like a quote for {p['product_name']}") for p in shown[:1]]
-        + [(f"About {p['product_name']}", f"Tell me more about {p['product_name']}") for p in shown[:MAX_PRODUCT_BUTTONS]]
-    ))
-    return s.card(children)
+    caption = (f"{len(products)} plans" + (" at your address" if at_address else "")
+               + (f" · showing {len(shown)}" if more > 0 else "") + " · choose one or more")
+    # A multi-select plan picker (spec: generative-ui, plan picker): the customer
+    # ticks any number of plans and quotes them together.
+    s.data_model = {"plans": []}
+    options = [
+        {"value": f"{p['product_name']} ({p['product_id']})" if p.get("product_id") else str(p["product_name"]),
+         "label": str(p["product_name"]),
+         "description": " · ".join(x for x in (
+             str(p.get("category") or "") if len(categories) > 1 else "",
+             str(p.get("technology") or ""),
+             "{} / {}".format(*_speeds(p)) if _speeds(p) != ("-", "-") else "",
+         ) if x)}
+        for p in shown
+    ]
+    picker = s.add("ChoicePicker", label="Plans", options=options, value={"@path": "/plans"},
+                   variant="multipleSelection", displayStyle="checkbox")
+    chosen = [{"condition": {"@call": "required", "args": {"value": {"@path": "/plans"}}},
+               "message": "Choose at least one plan"}]
+    offer_id = _offer_id(state)
+    quote = (("Add selected to my quote", _formatted(f"Please add these plans to my quote {offer_id}: ${{/plans}}."))
+             if offer_id else ("Quote selected plans", _formatted("I'd like a quote for these plans: ${/plans}.")))
+    buttons = s.add("Row", gap=2, wrap="wrap", children=[
+        s.button(quote[0], quote[1], primary=True, checks=chosen),
+        s.button("Compare selected", _formatted("Please compare these plans: ${/plans}."), checks=chosen),
+        s.button("Help me choose", "Which of these plans would you recommend for my business?"),
+    ])
+    return s.card([s.title(title), s.caption(caption), picker, buttons])
+
+
+def merge_product_lists(previous: Optional[dict], data: dict) -> dict:
+    """One plan list from the product lists of a turn (spec: generative-ui, plan picker).
+
+    Products are de-duplicated by id in arrival order; ``category`` is kept only
+    when every list had the same one.
+    """
+    if not previous:
+        return data
+    seen = {p.get("product_id") or p.get("product_name") for p in previous.get("products") or [] if isinstance(p, dict)}
+    products = list(previous.get("products") or [])
+    for p in data.get("products") or []:
+        key = p.get("product_id") or p.get("product_name") if isinstance(p, dict) else None
+        if key and key not in seen:
+            seen.add(key)
+            products.append(p)
+    category = previous.get("category") if previous.get("category") == data.get("category") else None
+    return {"products": products, "category": category}
 
 
 def _compare(data: dict, state: State) -> Optional[_Surface]:
@@ -375,10 +449,10 @@ def _product_detail(data: dict, state: State) -> Optional[_Surface]:
     features = [str(f) for f in data.get("features") or []][:8]
     if features:
         children.append(s.add("Table", columns=["Included"], rows=[[f] for f in features]))
-    children.append(s.buttons([
-        (f"Quote {name}", f"I'd like a quote for {name}"),
-        ("Compare plans", f"Compare {name} with similar plans"),
-    ]))
+    offer_id = _offer_id(state)
+    quote = ((f"Add {name} to my quote", f"Please add {name} to my quote {offer_id}.") if offer_id
+             else (f"Quote {name}", f"I'd like a quote for {name}"))
+    children.append(s.buttons([quote, ("Compare plans", f"Compare {name} with similar plans")]))
     return s.card(children)
 
 
@@ -544,8 +618,9 @@ def _has_contact_email(state: State) -> bool:
 def _contact_card(title: str, note: str, then: str, state: State) -> _Surface:
     """Name / email / phone fields; the Save button sends them as a chat message (spec: guided-checkout)."""
     s = _Surface()
-    contact = _ctx(state, "customer_context").get("contact") or {}
-    s.data_model = {"contact": {"name": str(contact.get("name") or ""), "email": "", "phone": ""}}
+    contact = _contact(state)
+    # Pre-filled with what is on file, so nothing the customer already gave is asked again.
+    s.data_model = {"contact": {k: str(contact.get(k) or "") for k in ("name", "email", "phone")}}
     email_ok = {"@call": "email", "args": {"value": {"@path": "/contact/email"}}}
     name_ok = {"@call": "required", "args": {"value": {"@path": "/contact/name"}}}
     save = s.add(
@@ -559,8 +634,8 @@ def _contact_card(title: str, note: str, then: str, state: State) -> _Surface:
         s.title(title),
         s.caption(note),
         s.add("TextField", label="Your name", value={"@path": "/contact/name"}, placeholder="Jane Doe"),
-        s.add("TextField", label="Email", value={"@path": "/contact/email"}, placeholder="jane@company.com",
-              checks=[{"condition": email_ok, "message": "Enter a valid email address"}]),
+        # Validation lives on the Save button only: a field check shows its error before anything is typed.
+        s.add("TextField", label="Email", value={"@path": "/contact/email"}, placeholder="jane@company.com"),
         s.add("TextField", label="Phone (optional)", value={"@path": "/contact/phone"}, placeholder="215-555-0100"),
         s.add("Row", children=[save]),
     ]
@@ -613,17 +688,19 @@ def surface_id_for(tool: str, data: dict) -> str:
     return f"{tool}-{digest}"
 
 
-def build_surface(tool: str, response: Any, state: Optional[State] = None) -> Optional[dict]:
+def build_surface(tool: str, response: Any, state: Optional[State] = None,
+                  surface_id: Optional[str] = None) -> Optional[dict]:
     """The ``a2ui`` SSE payload fields for one tool result, or ``None``.
 
     ``state`` is the journey state (session state at turn start plus context
     updates seen so far): it filters product lists to the checked address and
-    gives the payment surface its amount due.
+    gives the payment surface its amount due. ``surface_id`` replaces the derived
+    id, to update a surface already shown (the turn's merged plan picker).
     """
     entry = _BUILDERS.get(tool)
     if entry is None and not any(t == tool for t, _ in _ERROR_BUILDERS):
         return None
-    data = _payload(response)
+    data = tool_payload(response)
     if not data:
         return None
     if data.get("success") is False or data.get("error"):
@@ -637,5 +714,5 @@ def build_surface(tool: str, response: Any, state: Optional[State] = None) -> Op
         return None
     if surface is None:
         return None
-    surface_id = surface_id_for(tool, data)
+    surface_id = surface_id or surface_id_for(tool, data)
     return {"surface_id": surface_id, "kind": kind, "operations": _operations(surface_id, surface)}

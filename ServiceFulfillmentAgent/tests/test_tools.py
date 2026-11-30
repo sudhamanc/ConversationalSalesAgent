@@ -286,3 +286,18 @@ def test_activate_service_without_appointment_records_fulfillment(order):
     rows = db.fetch_all("SELECT * FROM fulfillments WHERE order_id = %s", (order["order_id"],))
     assert len(rows) == 1 and rows[0]["status"] == "activated"
     assert activate_service(order_id="ORD-DOES-NOT-EXIST", service_type="x")["success"] is False
+
+
+
+def test_speed_test_matches_the_ordered_plan():
+    """Spec: agent-services, service tests reflect the ordered plan."""
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(state={"order_context": {"service_type": "Business Fiber 5 Gbps + SD-WAN Enterprise"}})
+    speed = run_service_tests(circuit_id="CKT-1", test_types=["speed_test"], tool_context=ctx)["tests"]["speed_test"]
+    assert 4650 <= speed["download_mbps"] <= 4900 and 4650 <= speed["upload_mbps"] <= 4900
+    coax = SimpleNamespace(state={"order_context": {"service_type": "Business Internet 500 Mbps"}})
+    speed = run_service_tests(circuit_id="CKT-1", test_types=["speed_test"], tool_context=coax)["tests"]["speed_test"]
+    assert 465 <= speed["download_mbps"] <= 490 and 46.5 <= speed["upload_mbps"] <= 49
+    unknown = run_service_tests(circuit_id="CKT-1", test_types=["speed_test"])["tests"]["speed_test"]
+    assert 900 <= unknown["download_mbps"] <= 980

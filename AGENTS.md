@@ -295,13 +295,14 @@ graph TD
     START(["START"]) --> PREP["prepare_turn<br/>record turn, search memory,<br/>build router input"]
     PREP -->|fast: pure greeting| DISPATCH
     PREP -->|llm| ROUTER["route_intent<br/>LlmAgent single_turn<br/>output_schema RouteDecision"]
-    ROUTER --> DISPATCH["dispatch<br/>validate target, fallback faq_agent,<br/>write a2a_outbound_message"]
+    ROUTER --> DISPATCH["dispatch<br/>validate target, fallback faq_agent,<br/>location gate, write a2a_outbound_message"]
     DISPATCH -->|route by agent name| AGENTS["10 RemoteA2aAgent nodes"]
-    AGENTS --> HANDOFF["HandoffPolicyNode<br/>custom Node, max 2 hops"]
+    AGENTS --> HANDOFF["HandoffPolicyNode<br/>custom Node, max 3 hops"]
     HANDOFF -->|serviceability_agent| AGENTS
     HANDOFF -->|order_agent| AGENTS
     HANDOFF -->|service_fulfillment_agent| AGENTS
     HANDOFF -->|payment_agent| AGENTS
+    HANDOFF -->|product / offer agent| AGENTS
     HANDOFF -->|end| FINISH["finish_turn<br/>persist user: profile keys"]
 ```
 
@@ -309,7 +310,7 @@ graph TD
 |---|---|---|
 | `prepare_turn` | function node | Stores `turn_user_message`, resets `handoff_hops`, appends to `transcript`. Pure greetings take the **fast path** to `greeting_agent` (no LLM). Otherwise searches memory and builds a compact router input: message, `last_agent`, last reply excerpt (≤ 400 chars), journey flags, company name, memories. |
 | `route_intent` | `LlmAgent` (`mode="single_turn"`, `include_contents="none"`, temperature 0, `max_output_tokens=1024`, `thinking_level=MINIMAL` on `gemini-3*`) | Returns `RouteDecision{target, reason}`. Routing rules are in `SuperAgent/super_agent/prompts.py` (`ROUTER_INSTRUCTION`). |
-| `dispatch` | function node | Validates the target against the registry (unknown → `faq_agent`), writes `last_agent` and `a2a_outbound_message`, routes to that agent node. |
+| `dispatch` | function node | Validates the target against the registry (unknown → `faq_agent`). **Location gate:** a product, offer or order turn while no service location is known (no `serviceability_context`, no `customer_context.address.zip_code`) goes to `discovery_agent` with a note asking for business name, service address and contact, and the request is kept as `pending_request`. General product questions (`is_general_product_question`, such as "What is SD-WAN?") skip the gate. A serviceability turn for the already-checked ZIP gets a note with the stored result. Writes `last_agent` and `a2a_outbound_message`, routes to that agent node. |
 | agent nodes | `RemoteA2aAgent` × 10 | Run the domain agent as a remote A2A call. |
 | `handoff_policy` | `HandoffPolicyNode(Node)` | Applies `evaluate_handoff()` rules; appends the reply to the transcript; routes to the next agent or `end`. |
 | `finish_turn` | function node | Writes `user:customer_id` / `user:company_name` for returning visitors. |
@@ -320,10 +321,11 @@ graph TD
 |---|---|---|---|
 | `discovery_agent` | `serviceability_agent` | `customer_context` has a `customer_id` and an address `zip_code`, and serviceability was not yet checked for that ZIP | `Check service availability for this address: {street, city, state, zip_code}` (JSON) |
 | `discovery_agent` | `order_agent` | `create_order` was refused for lack of an email (`order_waiting_for_contact`) and discovery has now saved `customer_context.contact.email` | `The customer's contact details are now on file (email …). Create the order from the cart now with create_order.` |
+| `serviceability_agent` (or `discovery_agent` when the address was already checked) | `pending_request.target` (product, offer or order agent) | `pending_request` is set and `serviceability_context.is_serviceable` (cleared without a handoff when not serviceable) | `The customer asked earlier: "…". Their service address is now checked: <coverage>. Answer that request now, for this address.` |
 | `order_agent` | `service_fulfillment_agent` | `ContextBridgePlugin` saw a successful `create_order` this turn (`order_created_order`) and no installation is scheduled for it | `Order <id> was just created for <service> at <address>. Call check_availability now ...` (the slots card follows) |
 | `service_fulfillment_agent` | `payment_agent` | `ContextBridgePlugin` saw a successful `schedule_installation` (`appointment_confirmed_order`), payment is not completed/approved/captured, and the order status is `pending_payment`, `draft` or empty | `Installation is scheduled for order <id>; total <amount>. Start payment: call get_payment_methods ...` (the payment card follows) |
 
-At most **2 handoff hops** per turn (`MAX_HANDOFF_HOPS`). Rules are pure functions and unit-tested without an LLM (`SuperAgent/tests/test_handoff_rules.py`).
+At most **3 handoff hops** per turn (`MAX_HANDOFF_HOPS`). Rules are pure functions and unit-tested without an LLM (`SuperAgent/tests/test_handoff_rules.py`).
 
 This replaces the ADK 1.x design (LLM coordinator with `sub_agents`, three `after_agent_callback` handoff hacks and a synthetic server-side "Proceed to payment" re-run).
 
@@ -332,7 +334,7 @@ This replaces the ADK 1.x design (LLM coordinator with `sub_agents`, three `afte
 | ADK feature | How it is used |
 |---|---|
 | **Sessions** | `DatabaseSessionService` on PostgreSQL (`postgresql+asyncpg://`, derived from `DATABASE_URL` or `SESSION_DB_URL`) in the gateway and in every agent service. Sessions survive restarts and work across instances. |
-| **State** | Session scope: `customer_context`, `serviceability_context`, `offer_context`, `order_context`, `payment_context`, plus `last_agent`, `last_reply`, `transcript`, `turn_user_message`, `handoff_hops`, `a2a_outbound_message`, `appointment_confirmed_order`, `order_created_order`, `order_waiting_for_contact`; `customer_context.contact` holds the contact email used for every notification. User scope: `user:customer_id`, `user:company_name`. |
+| **State** | Session scope: `customer_context`, `serviceability_context`, `offer_context`, `order_context`, `payment_context`, plus `last_agent`, `last_reply`, `transcript`, `turn_user_message`, `handoff_hops`, `a2a_outbound_message`, `appointment_confirmed_order`, `order_created_order`, `order_waiting_for_contact`, `pending_request`; `customer_context.contact` holds the contact email used for every notification. User scope: `user:customer_id`, `user:company_name`. |
 | **Events** | The SSE API maps workflow events to UI events (`token`, `activity_update`, `structured_card`, `cart_update`, `a2ui`, `suggestions`, `done`, `error`). `a2ui` carries an A2UI 1.0 surface built deterministically from the tool result (`SuperAgent/server/api/a2ui.py`) and rendered with CopilotKit's standard catalog; see README [A2UI Generative UI](README.md#a2ui-generative-ui). Only domain-agent events produce text; repeated final texts are de-duplicated. |
 | **Memory** | `sales_common.memory.PostgresMemoryService` (table `adk_memories`, PostgreSQL full-text search, always scoped by app and user). The session is added to memory after each turn; `prepare_turn` searches it for routing context. |
 | **Context compression** | `EventsCompactionConfig`: every 8 invocations with overlap 2, or above 60k tokens keeping 10 events (`COMPACTION_*`). |

@@ -186,3 +186,38 @@ def test_notification_ids_collected(tool, response, ids):
     m = EventMapper(a2ui_enabled=False)
     m.consume(_fr_event("order_agent", tool, response))
     assert m.notification_ids == ids
+
+
+# --- location-first-journey ----------------------------------------------------------
+
+def _a2ui(payloads):
+    return [p for p in payloads if p["type"] == "a2ui"]
+
+
+def test_product_lists_of_a_turn_merge_into_one_picker():
+    m = EventMapper()
+    voice = {"products": [{"product_id": "VOICE-BAS", "product_name": "Business Voice Basic", "category": "Voice"}],
+             "category": "Voice"}
+    sdwan = {"products": [{"product_id": "SDWAN-ENT", "product_name": "SD-WAN Enterprise", "category": "SD-WAN"}],
+             "category": "SD-WAN"}
+    [first] = _a2ui(m.consume(_fr_event("product_agent", "list_available_products", voice)))
+    [second] = _a2ui(m.consume(_fr_event("product_agent", "list_available_products", sdwan)))
+    assert second["surface_id"] == first["surface_id"]
+    picker = [n for n in second["operations"][0]["createSurface"]["components"] if n["component"] == "ChoicePicker"][0]
+    assert [o["label"] for o in picker["options"]] == ["Business Voice Basic", "SD-WAN Enterprise"]
+    assert _a2ui(m.consume(_fr_event("product_agent", "list_available_products", sdwan))) == []  # repeat
+
+
+def test_registration_contact_card_waits_and_is_dropped_once_saved():
+    company = {"success": True, "customer_id": "C1", "company_name": "Bhubhu Inc"}
+    m = EventMapper()
+    assert _a2ui(m.consume(_fr_event("discovery_agent", "add_new_company", company))) == []
+    m.consume(_fr_event("discovery_agent", "add_new_contact", {"success": True, "_context_update": {
+        "customer_context": {"customer_id": "C1", "contact": {"name": "Sam", "email": "sam@bhubhu.com"}}}}))
+    assert m.finish() == []
+
+    m = EventMapper()
+    m.consume(_fr_event("discovery_agent", "add_new_company", company))
+    [card] = m.finish()
+    assert card["type"] == "a2ui" and card["kind"] == "contact"
+    assert m.finish() == []
