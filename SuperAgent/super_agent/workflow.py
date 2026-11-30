@@ -66,6 +66,13 @@ _KNOWLEDGE_RE = re.compile(
     r"difference between\b|is (?:there a )?difference\b)",
     re.IGNORECASE,
 )
+#: A specific plan: a product id (FIB-5G) or a plan name (Fiber 5 Gbps, UCaaS, SD-WAN Enterprise).
+_PLAN_RE = re.compile(
+    r"\b(?:FIB|COAX|VOICE|SDWAN|MOB)-[A-Z0-9]+\b|\b\d+(?:\.\d+)?\s?(?:gbps|mbps|gig|g|m)\b|\bucaas\b|"
+    r"\bvoice\s+(?:basic|standard|enterprise)\b|\bsd[\s-]?wan\s+(?:essentials|professional|pro|enterprise)\b|"
+    r"\bmobile\s+(?:basic|unlimited|premium)\b|\bunified communications\b",
+    re.IGNORECASE,
+)
 #: Words that ask for what is sold at an address (plans, prices, availability).
 _LOCAL_OFFER_RE = re.compile(
     r"\b(?:plans?|price[sd]?|pricing|cost[s]?|how much|offers?|offering|options?|packages?|bundles?|"
@@ -160,6 +167,11 @@ def is_general_product_question(message: str) -> bool:
     return bool(text) and bool(_KNOWLEDGE_RE.match(text)) and not _LOCAL_OFFER_RE.search(text)
 
 
+def names_a_plan(message: str) -> bool:
+    """True when the message names a specific plan (product id or plan name)."""
+    return bool(_PLAN_RE.search(message or ""))
+
+
 def location_known(state: Mapping[str, Any]) -> bool:
     """True when the session knows where the customer wants service."""
     if state.get("serviceability_context"):
@@ -240,11 +252,26 @@ class Handoff:
 
 
 def _resume_pending(state: Mapping[str, Any]) -> Optional[Handoff]:
-    """Handoff to the agent a ``pending_request`` waited for, once the address is serviceable."""
+    """Handoff to the agent a ``pending_request`` waited for, once the address is serviceable.
+
+    A quote or order request that names no plan goes to product_agent (the plan picker) instead.
+    """
     pending = state.get(PENDING_KEY)
     svc = state.get("serviceability_context") or {}
     if not isinstance(pending, Mapping) or pending.get("target") not in RESUMABLE_AGENTS or not svc.get("is_serviceable"):
         return None
+    request = pending.get("message") or ""
+    if pending["target"] in {"offer_management_agent", "order_agent"} and not names_a_plan(request):
+        # No plan named: show the plans to choose from rather than quoting one the customer did not pick.
+        return Handoff(
+            target="product_agent",
+            message=(
+                f"The customer asked earlier: \"{request}\". Their service address is now checked: "
+                f"{coverage_summary(svc)}. They have not chosen any plans yet: list the plans available at "
+                "this address so they can pick what to quote."
+            ),
+            clear_keys=(PENDING_KEY,),
+        )
     return Handoff(
         target=pending["target"],
         message=(

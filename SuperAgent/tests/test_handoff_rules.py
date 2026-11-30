@@ -6,6 +6,7 @@ from super_agent.workflow import (
     gate_dispatch,
     is_general_product_question,
     is_pure_greeting,
+    names_a_plan,
     location_known,
     normalize_target,
     stored_coverage_note,
@@ -341,6 +342,31 @@ def test_pending_request_resumes_after_serviceable_check():
     assert h.clear_keys == (PENDING_KEY,)
 
 
+def test_names_a_plan():
+    for message in ("Quote me Fiber 5 Gbps and UCaaS", "quote for FIB-5G", "I want the 1 Gbps fiber",
+                    "SD-WAN Enterprise pricing please", "Business Voice Standard quote", "3 lines of mobile unlimited"):
+        assert names_a_plan(message), message
+    for message in ("I'd like a quote for business internet for my office", "How much does business internet cost?",
+                    "Get me a quote for voice and internet", "place my order", ""):
+        assert not names_a_plan(message), message
+
+
+def test_quote_request_without_a_plan_resumes_with_the_plan_list():
+    request = "I'd like a quote for business internet for my office"
+    for target in ("offer_management_agent", "order_agent"):
+        state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
+                 PENDING_KEY: {"target": target, "message": request}}
+        h = evaluate_handoff(state, "serviceability_agent", 1)
+        assert h.target == "product_agent" and request in h.message and "pick what to quote" in h.message
+        assert h.clear_keys == (PENDING_KEY,)
+
+
+def test_quote_request_naming_plans_resumes_with_the_offer_agent():
+    state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
+             PENDING_KEY: {"target": "offer_management_agent", "message": "Quote me Fiber 5 Gbps and UCaaS"}}
+    assert evaluate_handoff(state, "serviceability_agent", 1).target == "offer_management_agent"
+
+
 def test_pending_request_waits_when_not_serviceable_or_unchecked():
     pending = {PENDING_KEY: {"target": "order_agent", "message": "place my order"}}
     assert evaluate_handoff({**pending, "serviceability_context": {"is_serviceable": False}}, "serviceability_agent", 1) is None
@@ -349,7 +375,7 @@ def test_pending_request_waits_when_not_serviceable_or_unchecked():
 
 def test_pending_request_resumes_after_discovery_when_address_already_checked():
     state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
-             PENDING_KEY: {"target": "offer_management_agent", "message": "quote fiber"}}
+             PENDING_KEY: {"target": "offer_management_agent", "message": "quote FIB-5G"}}
     assert evaluate_handoff(state, "discovery_agent", 0).target == "offer_management_agent"
 
 

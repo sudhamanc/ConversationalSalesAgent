@@ -42,3 +42,9 @@
 - [x] 7.1 `EventMapper` re-sends the turn's serviceable coverage card (same surface id) without buttons and with "Plans available at this address are below." once the plan picker is sent; buttons stay when no plans follow; verify: `pytest SuperAgent/tests/test_sse.py -q` — verified: test_coverage_card_drops_its_buttons_once_plans_follow, test_coverage_card_keeps_its_buttons_when_no_plans_follow (192 gateway tests pass)
 - [x] 7.2 Client updates a re-sent surface in place (keeps its position above the picker); verify: `npm run build` and `node --test src/a2ui/actedSurface.test.js` — verified: build succeeds, 7 passed (not clicked through in a browser)
 - [x] 7.3 BASELINE §5 describes it; verify: `pytest tests/test_baseline_doc.py -q` — verified: 23 passed
+
+## 8. No plan, no quote
+
+- [x] 8.1 `names_a_plan`; a pending quote/order request naming no plan resumes with product_agent (plan list) instead; verify: `pytest SuperAgent/tests/test_handoff_rules.py -q` — verified: test_names_a_plan, test_quote_request_without_a_plan_resumes_with_the_plan_list, test_quote_request_naming_plans_resumes_with_the_offer_agent (195 gateway tests pass)
+- [x] 8.2 Offer prompt: never quote a plan the customer did not name, pick or discuss; ask which plans instead; verify: `pytest OfferManagement/tests -q` — verified: 5 passed, 8 skipped (DB-backed); behaviour covered by golden evals (5.3, not run)
+- [x] 8.3 BASELINE §5 and AGENTS.md handoff table; verify: `pytest tests/test_baseline_doc.py -q` — verified: 23 passed

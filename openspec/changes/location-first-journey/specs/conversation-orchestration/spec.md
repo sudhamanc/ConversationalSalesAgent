@@ -33,7 +33,15 @@ When the router picks `product_agent`, `offer_management_agent` or `order_agent`
 
 ### Requirement: Pending request resumes after the coverage check
 
-After `serviceability_agent` reports a serviceable address in a turn and `pending_request` is set, the gateway SHALL hand off in the same turn to `pending_request.target` with a message that quotes the customer's original request and summarizes the coverage result (network, maximum speed, internet plan ids sold at the address), and SHALL clear `pending_request`. When the address is not serviceable, the gateway SHALL clear `pending_request` without a handoff.
+After `serviceability_agent` reports a serviceable address in a turn and `pending_request` is set, the gateway SHALL hand off in the same turn to `pending_request.target` with a message that quotes the customer's original request and summarizes the coverage result (network, maximum speed, internet plan ids sold at the address), and SHALL clear `pending_request`. When the pending target is `offer_management_agent` or `order_agent` and the customer's request names no plan (no product id such as `FIB-5G` and no plan name such as "Fiber 5 Gbps", "UCaaS" or "SD-WAN Enterprise"), the gateway SHALL hand off to `product_agent` instead, asking it to show the plans at the address so the customer can choose what to quote. When the address is not serviceable, the gateway SHALL clear `pending_request` without a handoff.
+
+#### Scenario: Quote asked without a plan
+- **WHEN** `pending_request` is `{target: "offer_management_agent", message: "I'd like a quote for business internet for my office"}` and the coverage check is serviceable
+- **THEN** the handoff goes to `product_agent` and no quote is generated in that turn
+
+#### Scenario: Quote asked for named plans
+- **WHEN** `pending_request` is `{target: "offer_management_agent", message: "Quote me Fiber 5 Gbps and UCaaS"}` and the coverage check is serviceable
+- **THEN** the handoff goes to `offer_management_agent`
 
 #### Scenario: Plans shown after registration
 - **WHEN** a customer with `pending_request` for `product_agent` gives "We're Bhubhu Inc at 213 Main Street, Philadelphia PA 19103, I'm Sam, sam@bhubhu.com, 488-308-3777"

@@ -10,7 +10,11 @@ When the gateway note says the customer's location is needed, the discovery agen
 
 ### Requirement: Quotes cover every named plan and accumulate
 
-The offer agent SHALL include every plan the customer names in one `generate_offer_quote` call, and SHALL NOT drop a named plan without saying why. When the session has an active quote and the customer asks to add plans or asks for a quote on further plans, it SHALL re-quote the existing items plus the new ones on the same term, unless the customer asks to replace the quote.
+The offer agent SHALL include every plan the customer names in one `generate_offer_quote` call, and SHALL NOT drop a named plan without saying why. When the session has an active quote and the customer asks to add plans or asks for a quote on further plans, it SHALL re-quote the existing items plus the new ones on the same term, unless the customer asks to replace the quote. The offer agent SHALL NOT quote a plan the customer did not name, pick or discuss in the conversation: when a quote is asked for with no plan, it SHALL ask in one sentence which plans to quote, without calling `generate_offer_quote`.
+
+#### Scenario: Quote without a plan
+- **WHEN** the customer asks "Can I get a quote for internet?" and no plan was named or discussed in the conversation
+- **THEN** the offer agent asks which plans to quote and no quote is saved
 
 #### Scenario: Adding plans to a quote
 - **WHEN** quote OFF-1 holds FIB-5G and the customer sends "Please add these plans to my quote OFF-1: SD-WAN Enterprise (SDWAN-ENT),Unified Communications (UCaaS) (VOICE-UCAAS)."
