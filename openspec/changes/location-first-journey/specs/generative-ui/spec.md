@@ -51,6 +51,16 @@ When the session already has a quote (`offer_context.offer_id`), the serviceabil
 - **WHEN** coverage is checked for a customer who has quote OFF-D11CDC2620
 - **THEN** the serviceability surface's Buttons are "Place my order" and "Change my plans"
 
+When a serviceable coverage surface and a plan picker are both sent in one response and the session has no quote, the gateway SHALL re-send the coverage surface under the same surface id without Buttons, with the caption "Plans available at this address are below." When no plan picker follows in that response, the coverage surface SHALL keep its Buttons.
+
+#### Scenario: Plans follow the coverage check
+- **WHEN** one response holds a serviceable `check_service_availability` result and then a `list_available_products` result
+- **THEN** the coverage surface is re-sent with the same surface id, with no Buttons and the caption "Plans available at this address are below."
+
+#### Scenario: No plans follow
+- **WHEN** a response holds a serviceable coverage result and no product list
+- **THEN** the coverage surface keeps "Show plans" and "Get a quote"
+
 ### Requirement: Superseded quotes and carts close
 
 When a quote or cart surface arrives, the UI SHALL close every earlier open surface of the same kind with the badge "Updated below" (no Button highlighted, all disabled). A surface that already shows a choice keeps it.

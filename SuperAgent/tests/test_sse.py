@@ -221,3 +221,39 @@ def test_registration_contact_card_waits_and_is_dropped_once_saved():
     [card] = m.finish()
     assert card["type"] == "a2ui" and card["kind"] == "contact"
     assert m.finish() == []
+
+
+_COVERAGE = {"serviceable": True, "infrastructure_type": "FTTP", "max_speed_mbps": 5000,
+             "estimated_install_days": 5, "available_product_categories": ["Internet", "Voice"],
+             "available_products": ["FIB-1G", "FIB-5G"]}
+_FIBER = {"products": [{"product_id": "FIB-1G", "product_name": "Business Fiber 1 Gbps", "category": "Internet"}],
+          "category": "Internet"}
+
+
+def _components(payload):
+    return payload["operations"][0]["createSurface"]["components"]
+
+
+def _button_labels(payload):
+    return [n["label"] for n in _components(payload) if n["component"] == "Button"]
+
+
+def test_coverage_card_drops_its_buttons_once_plans_follow():
+    m = EventMapper()
+    [card] = _a2ui(m.consume(_fr_event("serviceability_agent", "check_service_availability", _COVERAGE)))
+    assert card["kind"] == "serviceability" and len(_button_labels(card)) == 2
+    picker, updated = _a2ui(m.consume(_fr_event("product_agent", "list_available_products", _FIBER)))
+    assert picker["kind"] == "products"
+    assert updated["surface_id"] == card["surface_id"] and updated["kind"] == "serviceability"
+    assert _button_labels(updated) == []
+    assert any(n.get("text") == "Plans available at this address are below." for n in _components(updated))
+    more = {"products": [{"product_id": "FIB-5G", "product_name": "Business Fiber 5 Gbps", "category": "Internet"}]}
+    assert [p["kind"] for p in _a2ui(m.consume(_fr_event("product_agent", "list_available_products", more)))] == [
+        "products"]  # the coverage card is re-sent once
+
+
+def test_coverage_card_keeps_its_buttons_when_no_plans_follow():
+    m = EventMapper()
+    [card] = _a2ui(m.consume(_fr_event("serviceability_agent", "check_service_availability", _COVERAGE)))
+    assert len(_button_labels(card)) == 2
+    assert m.finish() == []

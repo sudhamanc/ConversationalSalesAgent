@@ -30,6 +30,9 @@ PAYMENT_FORM = "SecurePaymentForm"
 QUOTE_TOOLS = frozenset({"generate_offer_quote", "find_best_bundle_offer", "get_quote_details"})
 SERVICEABILITY_TOOLS = frozenset({"check_service_availability"})
 PRODUCT_LIST_TOOLS = frozenset({"list_available_products", "search_products_by_criteria"})
+#: Set (in a copy of the state) by the SSE mapper when the turn's plan picker follows the
+#: coverage card: the card then drops its buttons (spec: generative-ui, coverage card follows the journey).
+PLANS_BELOW_KEY = "_a2ui_plans_below"
 COMPARE_TOOLS = frozenset({"compare_products"})
 PRODUCT_DETAIL_TOOLS = frozenset({"get_product_by_id"})
 CART_TOOLS = frozenset({"add_to_cart", "remove_from_cart", "get_cart"})
@@ -286,7 +289,10 @@ def _serviceability(data: dict, state: State) -> Optional[_Surface]:
         if categories:
             children.append(s.label_value("Services", ", ".join(categories)))
         offer_id = _offer_id(state)
-        if offer_id:
+        if state.get(PLANS_BELOW_KEY) and not offer_id:
+            # The plan picker below carries the actions; buttons here would repeat it.
+            children.append(s.caption("Plans available at this address are below."))
+        elif offer_id:
             # Already quoted: the next step is the order, not another plan list (spec: coverage card follows the journey).
             children.append(s.buttons([
                 ("Place my order", f"Please place my order for quote {offer_id}."),

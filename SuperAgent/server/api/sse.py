@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Optional
 
-from api.a2ui import PRODUCT_LIST_TOOLS, build_surface, merge_product_lists, tool_payload
+from api.a2ui import PLANS_BELOW_KEY, PRODUCT_LIST_TOOLS, SERVICEABILITY_TOOLS, build_surface, merge_product_lists, tool_payload
 from sales_common.context import extract_context_updates
 from super_agent.registry import AGENT_NAMES
 
@@ -118,6 +118,9 @@ class EventMapper:
         # The turn's product lists, shown as one plan picker updated in place (spec: generative-ui).
         self._turn_products: Optional[dict] = None
         self._products_surface_id: Optional[str] = None
+        # The turn's serviceable coverage card (tool, response, author, surface id): re-sent
+        # without buttons once the plan picker follows it.
+        self._coverage: Optional[tuple[str, Optional[dict], str, str]] = None
         # The registration contact card waits for the end of the turn: discovery may save
         # the contact in the same turn, and then the card is not shown.
         self._deferred_contact: Optional[dict] = None
@@ -193,10 +196,14 @@ class EventMapper:
     def _a2ui_payloads(self, name: str, response: Optional[dict], author: str) -> list[dict]:
         if name in PRODUCT_LIST_TOOLS:
             return self._product_payloads(name, response, author)
-        surface = build_surface(name, response, self.state)
+        coverage = name in SERVICEABILITY_TOOLS
+        state = {**self.state, PLANS_BELOW_KEY: True} if coverage and self._products_surface_id else self.state
+        surface = build_surface(name, response, state)
         if surface is None or surface["surface_id"] in self._a2ui_surfaces:
             return []
         self._a2ui_surfaces.add(surface["surface_id"])
+        if coverage and not self._products_surface_id and (tool_payload(response) or {}).get("serviceable"):
+            self._coverage = (name, response, author, surface["surface_id"])
         payload = {"type": "a2ui", "tool": name, "author": author, **surface}
         if name == "add_new_company" and surface["kind"] == "contact":
             self._deferred_contact = payload
@@ -217,7 +224,16 @@ class EventMapper:
         self._turn_products = merged
         self._products_surface_id = surface["surface_id"]
         self._a2ui_surfaces.add(surface["surface_id"])
-        return [{"type": "a2ui", "tool": name, "author": author, **surface}]
+        return [{"type": "a2ui", "tool": name, "author": author, **surface}, *self._coverage_without_buttons()]
+
+    def _coverage_without_buttons(self) -> list[dict]:
+        """Re-send this turn's coverage card (same id) without buttons: the plan picker follows it."""
+        if self._coverage is None:
+            return []
+        name, response, author, surface_id = self._coverage
+        self._coverage = None
+        surface = build_surface(name, response, {**self.state, PLANS_BELOW_KEY: True}, surface_id=surface_id)
+        return [] if surface is None else [{"type": "a2ui", "tool": name, "author": author, **surface}]
 
     def finish(self) -> list[dict]:
         """Payloads held until the turn ends: the registration contact card, unless a contact email was saved."""

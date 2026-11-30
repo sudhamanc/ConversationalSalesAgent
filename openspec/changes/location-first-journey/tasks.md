@@ -36,3 +36,9 @@
 
 - [x] 6.1 `is_general_product_question` exempts knowledge questions routed to product_agent from the location gate (pending_request kept); verify: `pytest SuperAgent/tests/test_handoff_rules.py -q` — verified: test_general_product_questions_are_recognized, test_general_product_question_skips_the_gate_and_keeps_pending (190 gateway tests pass)
 - [x] 6.2 BASELINE and AGENTS.md describe the exemption; verify: `pytest tests/test_baseline_doc.py -q` — verified: 23 passed
+
+## 7. Coverage card without buttons when plans follow
+
+- [x] 7.1 `EventMapper` re-sends the turn's serviceable coverage card (same surface id) without buttons and with "Plans available at this address are below." once the plan picker is sent; buttons stay when no plans follow; verify: `pytest SuperAgent/tests/test_sse.py -q` — verified: test_coverage_card_drops_its_buttons_once_plans_follow, test_coverage_card_keeps_its_buttons_when_no_plans_follow (192 gateway tests pass)
+- [x] 7.2 Client updates a re-sent surface in place (keeps its position above the picker); verify: `npm run build` and `node --test src/a2ui/actedSurface.test.js` — verified: build succeeds, 7 passed (not clicked through in a browser)
+- [x] 7.3 BASELINE §5 describes it; verify: `pytest tests/test_baseline_doc.py -q` — verified: 23 passed

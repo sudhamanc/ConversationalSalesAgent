@@ -377,10 +377,14 @@ export function ChatProvider({ children }) {
             const updated = [...prev];
             const last = updated[updated.length - 1];
             if (last && last.role === "assistant") {
-              const surfaces = (last.a2uiSurfaces || []).filter((s) => s.surface_id !== event.surface_id);
+              const surface = { surface_id: event.surface_id, kind: event.kind, tool: event.tool, operations: event.operations };
+              const surfaces = last.a2uiSurfaces || [];
+              // A re-sent surface (same id) is updated where it already is, so it keeps its place.
               updated[updated.length - 1] = {
                 ...last,
-                a2uiSurfaces: [...surfaces, { surface_id: event.surface_id, kind: event.kind, tool: event.tool, operations: event.operations }],
+                a2uiSurfaces: surfaces.some((s) => s.surface_id === event.surface_id)
+                  ? surfaces.map((s) => (s.surface_id === event.surface_id ? surface : s))
+                  : [...surfaces, surface],
               };
             }
             return updated;
