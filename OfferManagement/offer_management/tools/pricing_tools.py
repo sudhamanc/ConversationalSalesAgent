@@ -133,7 +133,8 @@ def _publish_offer_context(
         "monthly_total": quote["monthly_total"],
         "total_discount": quote["total_discount"],
     }
-    for key in ("quote_type", "existing_monthly_total", "combined_monthly_total", "already_has"):
+    for key in ("quote_type", "existing_monthly_total", "combined_monthly_total", "combined_yearly_total",
+                "existing_term_months", "already_has"):
         if key in quote:
             tool_context.state["offer_context"][key] = quote[key]
     logger.info(
@@ -332,8 +333,13 @@ def _split_owned(normalized_items: List[Dict[str, Any]], owned: Iterable[str]) -
     return keep, sorted({i["product_id"] for i in normalized_items if i["product_id"] in owned})
 
 
+#: Bundle line of an add-on quote: the discount is earned together with the current services.
+ADD_ON_BUNDLE_LABEL = "Bundle Discount (with your current services)"
+
+
 def _add_on_fields(existing: Dict[str, Any], monthly_total: float, already_has: List[str]) -> Dict[str, Any]:
-    """Quote fields of an add-on: what the customer has and the combined monthly total."""
+    """Quote fields of an add-on: what the customer has and the combined monthly and yearly totals."""
+    combined = round(existing["monthly_total"] + float(monthly_total), 2)
     return {
         "quote_type": "add_on",
         "existing_services": [
@@ -341,7 +347,10 @@ def _add_on_fields(existing: Dict[str, Any], monthly_total: float, already_has: 
             for s in existing["services"]
         ],
         "existing_monthly_total": existing["monthly_total"],
-        "combined_monthly_total": round(existing["monthly_total"] + float(monthly_total), 2),
+        "combined_monthly_total": combined,
+        # Account-wide figures for the add-on card (spec: agent-services "Add-on quotes report account-wide totals").
+        "combined_yearly_total": round(combined * 12, 2),
+        "existing_term_months": existing.get("term_months"),
         "already_has": already_has,
     }
 
@@ -446,6 +455,9 @@ def generate_offer_quote(items: str, term_months: Optional[int] = None, bant_sco
     }
     if existing["services"]:
         result.update(_add_on_fields(existing, monthly_total, already_has))
+        for entry in discount_breakdown:  # the quote's own copy; the cached pricing keeps its label
+            if entry.get("type") == "bundle":
+                entry["label"] = ADD_ON_BUNDLE_LABEL
     logger.info("Generated offer quote %s for %d items (bant_score=%.1f)", result["offer_id"], len(priced_items), bant_score)
 
     # Persist the quote and enqueue the QUOTE_CONFIRMATION notification in one

@@ -217,6 +217,20 @@ def _formatted(template: str) -> dict:
 # --- quote -----------------------------------------------------------------
 
 
+def _discount_lines(s: _Surface, quote: dict) -> list[str]:
+    """One line per discount of the breakdown, else one "Discount" line (spec: quote card itemizes discounts)."""
+    lines = []
+    for entry in quote.get("discount_breakdown") or []:
+        if isinstance(entry, dict) and entry.get("amount"):
+            label = str(entry.get("label") or "Discount")
+            if entry.get("rate_display"):
+                label += f" ({entry['rate_display']})"
+            lines.append(s.label_value(label, f"-{_money(entry['amount'])}"))
+    if not lines and quote.get("total_discount"):
+        lines.append(s.label_value("Discount", f"-{_money(quote['total_discount'])}"))
+    return lines
+
+
 def _quote(data: dict, state: State) -> Optional[_Surface]:
     quote = data.get("quote") if isinstance(data.get("quote"), dict) else data
     if not quote.get("offer_id"):
@@ -244,22 +258,35 @@ def _quote(data: dict, state: State) -> Optional[_Surface]:
     if rows:
         children.append(s.add("Table", columns=["Service", "Qty", "Unit price", "Price"], rows=rows))
     children.append(s.add("Divider"))
-    if term:
-        children.append(s.label_value("Contract term", f"{term} months"))
-    if quote.get("total_discount"):
-        children.append(s.label_value("Discount", f"-{_money(quote['total_discount'])}"))
     if add_on:
-        # Existing customer: the add-on alone, then what they will pay for everything (spec: add-on quote card).
+        # Existing customer: the add-on, then the account after it (spec: generative-ui
+        # "Add-on quote card separates the add-on from the account").
+        children.append(s.add("Title", text="This add-on", size="sm"))
+    if term:
+        same = add_on and str(quote.get("existing_term_months") or "") == term
+        children.append(s.label_value("Contract term", f"{term} months" + (" (same as your current services)" if same else "")))
+    children.extend(_discount_lines(s, quote))
+    if add_on:
         children.append(s.label_value("Add-on monthly total", _money(monthly)))
+        if quote.get("yearly_total"):
+            children.append(s.label_value("Add-on yearly total", _money(quote["yearly_total"])))
+        children.append(s.add("Divider"))
+        children.append(s.add("Title", text="Your account after this add-on", size="sm"))
         children.append(s.label_value("Current services", _money(quote.get("existing_monthly_total"))))
+        names = [str(x.get("product_name") or x.get("product_id")) for x in quote.get("existing_services") or []
+                 if isinstance(x, dict) and (x.get("product_name") or x.get("product_id"))]
+        if names:
+            children.append(s.caption(", ".join(names)))
         children.append(s.label_value("New monthly total", _money(quote.get("combined_monthly_total"))))
+        if quote.get("combined_yearly_total"):
+            children.append(s.label_value("New yearly total", _money(quote["combined_yearly_total"])))
         owned = [str(x) for x in quote.get("already_has") or []]
         if owned:
             children.append(s.caption(f"Already on your account: {', '.join(owned)}."))
     else:
         children.append(s.label_value("Monthly total", _money(monthly)))
-    if quote.get("yearly_total"):
-        children.append(s.label_value("Yearly total", _money(quote["yearly_total"])))
+        if quote.get("yearly_total"):
+            children.append(s.label_value("Yearly total", _money(quote["yearly_total"])))
     email = str(_contact(state).get("email") or "").strip()
     if email:
         # The quote is emailed to the contact on file (spec: quote delivery is stated).

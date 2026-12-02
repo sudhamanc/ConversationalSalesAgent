@@ -465,23 +465,66 @@ def test_cart_quote_and_order_surfaces_are_keyed_on_their_id():
 
 
 _ADD_ON = {
-    "offer_id": "OFF-5FD92F2279", "company_name": "Mouseboy Inc", "term_months": 36, "quote_type": "add_on",
-    "items": [{"product_id": "SDWAN-PRO", "product_name": "SD-WAN Professional", "quantity": 1,
-               "price_points": {"unit_price": 399.0}, "final_price": 323.19}],
-    "total_discount": 75.81, "total_price": 323.19, "monthly_total": 323.19, "yearly_total": 3878.28,
-    "existing_monthly_total": 266.75, "combined_monthly_total": 589.94, "already_has": ["FIB-1G"],
+    "offer_id": "OFF-0CD0BECA1B", "company_name": "bigdaddy Inc", "term_months": 36, "quote_type": "add_on",
+    "items": [{"product_id": "FIB-1G", "product_name": "Business Fiber 1 Gbps", "quantity": 1,
+               "price_points": {"unit_price": 249.0}, "final_price": 201.69}],
+    "discount_breakdown": [
+        {"type": "bundle", "label": "Bundle Discount (with your current services)", "rate_display": "10%", "amount": 24.9},
+        {"type": "term", "label": "36-Month Commitment Discount", "rate_display": "10%", "amount": 22.41},
+    ],
+    "total_discount": 47.31, "total_price": 201.69, "monthly_total": 201.69, "yearly_total": 2420.28,
+    "existing_services": [{"product_id": "FIB-5G", "product_name": "Business Fiber 5 Gbps"},
+                          {"product_id": "SDWAN-ENT", "product_name": "SD-WAN Enterprise"}],
+    "existing_monthly_total": 1143.72, "combined_monthly_total": 1345.41, "combined_yearly_total": 16144.92,
+    "existing_term_months": 36, "already_has": ["VOICE-UCAAS"],
 }
 
 
-def test_add_on_quote_shows_current_and_new_monthly_totals():
+def _label_values(surface):
+    """(label, value) of every label_value Row, in order."""
+    nodes = {n["id"]: n for n in _nodes(surface)}
+    out = []
+    for n in nodes.values():
+        kids = [nodes.get(k, {}) for k in n.get("children", [])] if n.get("component") == "Row" else []
+        if len(kids) == 2 and kids[0].get("component") == "Caption" and kids[1].get("component") == "Text":
+            out.append((kids[0]["text"], kids[1]["text"]))
+    return out
+
+
+def test_add_on_quote_separates_the_add_on_from_the_account():
     surface = build_surface("generate_offer_quote", _ADD_ON)
     _assert_valid(surface)
     texts = json.dumps(surface["operations"])
-    assert "Your add-on quote for Mouseboy Inc" in texts
-    assert "Current services" in texts and "$266.75" in texts
-    assert "New monthly total" in texts and "$589.94" in texts
-    assert "Already on your account: FIB-1G." in texts
-    assert "Business Fiber" not in texts  # only the new product is listed
+    assert "Your add-on quote for bigdaddy Inc" in texts
+    assert "This add-on" in texts and "Your account after this add-on" in texts
+    assert _label_values(surface) == [
+        ("Contract term", "36 months (same as your current services)"),
+        ("Bundle Discount (with your current services) (10%)", "-$24.90"),
+        ("36-Month Commitment Discount (10%)", "-$22.41"),
+        ("Add-on monthly total", "$201.69"),
+        ("Add-on yearly total", "$2,420.28"),
+        ("Current services", "$1,143.72"),
+        ("New monthly total", "$1,345.41"),
+        ("New yearly total", "$16,144.92"),
+    ]
+    assert "Business Fiber 5 Gbps, SD-WAN Enterprise" in texts
+    assert "Already on your account: VOICE-UCAAS." in texts
+    table = next(n for n in _nodes(surface) if n.get("component") == "Table")
+    assert [r[0] for r in table["rows"]] == ["Business Fiber 1 Gbps"]  # only the new product is listed
+
+
+def test_add_on_on_another_term_has_no_same_term_note():
+    surface = build_surface("generate_offer_quote", {**_ADD_ON, "term_months": 12})
+    assert ("Contract term", "12 months") in _label_values(surface)
+
+
+def test_quote_itemizes_discounts_or_falls_back_to_one_line():
+    itemized = build_surface("generate_offer_quote", {**QUOTE, "discount_breakdown": [
+        {"type": "term", "label": "24-Month Commitment Discount", "rate_display": "5%", "amount": 30.0}]})
+    assert ("24-Month Commitment Discount (5%)", "-$30.00") in _label_values(itemized)
+    assert not any(label == "Discount" for label, _ in _label_values(itemized))
+    plain = _label_values(build_surface("generate_offer_quote", QUOTE))
+    assert ("Discount", "-$30.00") in plain and ("Yearly total", "$5,400.00") in plain
 
 
 def test_ordered_quote_takes_no_more_plans():

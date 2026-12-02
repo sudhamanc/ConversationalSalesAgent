@@ -230,6 +230,21 @@ def test_add_on_quote_holds_only_the_new_plan(monkeypatch):
     assert result["monthly_total"] == sdwan["final_price"]  # the quote charges only the add-on
     assert ctx.state["offer_context"]["quote_type"] == "add_on"
     assert saved and saved[0]["quote_type"] == "add_on"
+    # Account-wide totals and the existing term for the add-on card (spec: agent-services).
+    assert result["combined_yearly_total"] == round(result["combined_monthly_total"] * 12, 2)
+    assert result["existing_term_months"] == 36
+    assert ctx.state["offer_context"]["combined_yearly_total"] == result["combined_yearly_total"]
+    bundle = [d for d in result["discount_breakdown"] if d["type"] == "bundle"]
+    assert [d["label"] for d in bundle] == ["Bundle Discount (with your current services)"]
+
+
+def test_new_customer_bundle_label_names_the_families(monkeypatch):
+    _offline(monkeypatch, _OWNED)
+    result = generate_offer_quote(json.dumps([{"product_id": "FIB-1G"}, {"product_id": "SDWAN-PRO"}]),
+                                  company_name="New Co")
+    labels = [d["label"] for d in result["discount_breakdown"] if d["type"] == "bundle"]
+    assert labels and "current services" not in labels[0] and "Internet" in labels[0]
+    assert "combined_yearly_total" not in result
 
 
 def test_explicit_term_wins_over_existing(monkeypatch):
