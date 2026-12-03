@@ -155,10 +155,10 @@ Workflow `sales_journey` (`super_agent/workflow.py`): `START â†’ prepare_turn â†
 | checkout surfaces, secure payment form, automatic scheduling, contact email | guided-checkout (2026-11-28) |
 | acted surfaces, `progress` events, warm-up, on-demand email dispatch and delivery status, contact before coverage, provisioning after payment | turn-feedback-and-email-dispatch (2026-11-28) |
 | private trace headers, always-record sampler (one trace per turn behind Cloud Run) | trace-context-behind-cloud-run (2026-11-29) |
-| removal terms and recorded removal requests, removal routing, service change cards, `service_change_requests` | existing-service-removal (open) |
+| removal terms and recorded removal requests, removal routing, service change cards, `service_change_requests` | existing-service-removal (2026-12-03) |
 | maintained, dated architecture brief (`docs/ConversationalSalesAgent-architecture-brief.md`, derived from this file) | refresh-architecture-brief (2026-11-29) |
 
-Open: `location-first-journey` (location gate, pending request resume, plan picker, contact once, hop limit 3), `existing-customer-add-on`, `existing-service-removal` (remove an existing service: terms, disconnect / retention-callback request). Decided not to do: `openspec/changes/archive/2026-11-16-mcp-remaining-domains` (REST + MCP services for the other six domains; archived without merging specs). Archived changes: `openspec/changes/archive/`.
+Open: `location-first-journey` (location gate, pending request resume, plan picker, contact once, hop limit 3), `existing-customer-add-on`. Decided not to do: `openspec/changes/archive/2026-11-16-mcp-remaining-domains` (REST + MCP services for the other six domains; archived without merging specs). Archived changes: `openspec/changes/archive/`.
 
 ## 10. Observability (`libs/sales_common/sales_common/telemetry.py`)
 
