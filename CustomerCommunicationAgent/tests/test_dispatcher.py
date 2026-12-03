@@ -325,3 +325,33 @@ def test_install_dispatched_enqueue_and_render(clean_db):
 def test_installation_scheduled_shows_the_time_window(args, expected):
     _, message = render("installation_scheduled", {"order_id": "ORD-1", "appointment_date": "2026-12-02", **args})
     assert expected in message
+
+
+def test_service_change_request_email_states_the_ticket_and_terms():
+    subject, message = render("service_change_request", {
+        "request_id": "SCR-20261202-ABCD1234", "customer_name": "Mouseboy Inc", "request_type": "disconnect",
+        "product_name": "SD-WAN Professional", "service_active": True, "term_months": 36,
+        "contract_end": "2029-06-02", "months_remaining": 30, "early_termination_fee": 2250.0,
+    })
+    assert subject == "We Received Your Request - SCR-20261202-ABCD1234"
+    for text in ("Request: Disconnect request", "Service: SD-WAN Professional", "Contract term: 36 months",
+                 "Contract ends: 2029-06-02", "Months remaining: 30", "Early termination fee: $2250.00",
+                 "retention team", "stays active until the disconnect is completed"):
+        assert text in message, text
+
+
+def test_retention_callback_email_for_a_service_not_active_yet():
+    _, message = render("service_change_request", {
+        "request_id": "SCR-1", "request_type": "retention_callback", "product_name": "Business Voice Standard",
+        "service_active": False, "preferred_contact_time": "weekday mornings",
+    })
+    assert "Request: Call from our retention team" in message
+    assert "Early termination fee: None (the service is not active yet)" in message
+    assert "Preferred contact time: weekday mornings" in message
+
+
+def test_each_request_has_its_own_dedup_key():
+    row = {"recipient_email": "ops@example.com", "order_id": "ORD-2"}
+    first = dispatcher.dedup_key(row, "service_change_request", {"request_id": "SCR-1", "order_id": "ORD-2"})
+    second = dispatcher.dedup_key(row, "service_change_request", {"request_id": "SCR-2", "order_id": "ORD-2"})
+    assert first == "service_change_request:ops@example.com:SCR-1" and first != second

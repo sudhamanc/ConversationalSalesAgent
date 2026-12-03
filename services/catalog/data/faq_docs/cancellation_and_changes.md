@@ -6,6 +6,9 @@ You can cancel an order at no charge any time before service is activated, as lo
 ## Is there an early termination fee?
 Terminating an active contract before the end of its term incurs an early termination fee equal to 50% of the remaining monthly charges for the term.
 
+## How do I remove a service I already have?
+Ask in the chat to remove the service (for example "remove my SD-WAN service"). We show its contract term, the months remaining and any early termination fee, then record your choice: a disconnect request, or a call from our retention team first. You receive a request number by email. The service stays active until the disconnect is completed, and a service that is not active yet can be cancelled at no charge.
+
 ## Can I change my order?
 Orders can be modified before installation (for example upgrading from Business Fiber 1 Gbps to 5 Gbps). Changes after activation are handled as an upgrade on your account.
 

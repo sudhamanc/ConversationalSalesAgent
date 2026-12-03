@@ -446,6 +446,14 @@
         "required": true
       }
     },
+    "get_service_removal_terms": {
+      "service": {
+        "required": true
+      },
+      "order_id": {
+        "required": false
+      }
+    },
     "modify_order": {
       "order_id": {
         "required": true
@@ -463,6 +471,23 @@
       },
       "service_type": {
         "required": true
+      }
+    },
+    "request_service_removal": {
+      "service": {
+        "required": true
+      },
+      "request_type": {
+        "required": false
+      },
+      "reason": {
+        "required": false
+      },
+      "preferred_contact_time": {
+        "required": false
+      },
+      "order_id": {
+        "required": false
       }
     },
     "update_order_status": {

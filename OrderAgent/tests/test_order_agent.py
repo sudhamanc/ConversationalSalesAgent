@@ -21,7 +21,7 @@ from order_agent.prompts import ORDER_AGENT_INSTRUCTION
 
 def test_construction():
     assert root_agent.name == "order_agent"
-    assert len(root_agent.tools) == 11
+    assert len(root_agent.tools) == 13
     assert root_agent.static_instruction == ORDER_AGENT_INSTRUCTION
     assert root_agent.instruction == JOURNEY_CONTEXT_INSTRUCTION
     assert root_agent.generate_content_config.temperature == 0.0

@@ -26,6 +26,7 @@ A PostgreSQL advisory lock serialises concurrent runners.
 | `migrations/004_coverage.sql` | `coverage_zones` (serviceability service) |
 | `migrations/005_notifications_seq.sql` | `notifications.seq` insertion-order column for the outbox dispatcher |
 | `migrations/006_serviceability_checks.sql` | `serviceability_checks`: stored coverage results, reused for returning customers |
+| `migrations/007_service_change_requests.sql` | `service_change_requests`: a customer's disconnect or retention-callback request for an existing service (ticket `SCR-…`, written by order_agent `request_service_removal`) |
 | `seed/001_sales_data.sql` | demo prospects/accounts, contacts, quotes, orders, fulfillments and related rows (edited by hand) |
 | `seed/002_catalog.sql` | 16 SKUs with price/family (`scripts/export_catalog_seed.py`) |
 | `seed/003_coverage.sql` | 38 coverage ZIPs (`scripts/export_coverage_seed.py`) |
@@ -36,7 +37,7 @@ A PostgreSQL advisory lock serialises concurrent runners.
 |---|---|---|
 | accounts, contacts, spend, opportunities, insights, actions | discovery_agent | service_fulfillment_agent (accounts) |
 | quotes | offer_management_agent | order_agent (status), gateway maintenance (expiry) |
-| carts, cart_items, orders, order_items | order_agent | payment_agent, service_fulfillment_agent (orders.status), gateway maintenance |
+| carts, cart_items, orders, order_items, service_change_requests | order_agent | payment_agent, service_fulfillment_agent (orders.status), gateway maintenance |
 | payments, payment_events, payment_rate_limit, customer_payment_methods | payment_agent | — |
 | fulfillments, customer_master | service_fulfillment_agent | — |
 | notifications, dedup_cache | customer_communication_agent (dispatcher) | all producers insert `pending` rows (outbox) |

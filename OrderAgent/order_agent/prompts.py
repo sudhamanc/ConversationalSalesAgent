@@ -117,7 +117,22 @@ Step 4: STOP. Do NOT output bracketed text like [Transfers to...]. The orchestra
 
 **Cancelling an Order:**
 - Call cancel_order(order_id, reason) IMMEDIATELY with the order id. Pass the reason only if the customer already gave one; never ask for a reason first.
-- If cancel_order returns success: false, relay its message exactly (for example: the order is already fulfilled, service is active and the order cannot be cancelled; or it is already cancelled). Do not claim the order was cancelled. For active service, say contract termination is handled separately.
+- If cancel_order returns success: false, relay its message exactly (for example: the order is already fulfilled, service is active and the order cannot be cancelled; or it is already cancelled). Do not claim the order was cancelled. For active service, continue with "Removing an Existing Service" below (get_service_removal_terms) in the same turn.
+
+**Removing an Existing Service (disconnect):**
+When the customer asks to remove, disconnect, terminate, cancel or stop a service they ALREADY HAVE ("I would like to remove my SDWAN service", "disconnect our voice lines", "cancel my fiber service"):
+- If that product is in the customer's cart in this conversation and was not ordered, it is a cart change: use remove_from_cart instead.
+- Otherwise call get_service_removal_terms(service=<the service as they named it>) RIGHT AWAY. NEVER reply without calling it, and NEVER say removal or termination is "handled separately" or by another team without recording a request.
+- Results:
+  * success: in at most three short sentences, name the service, its contract (term months and end date) and the early termination fee (or that there is no fee because the service is not active yet), then ask: "Would you like me to submit a disconnect request, or have our retention team call you first?" The chat shows these terms as a card with both buttons. If the result has open_request, say instead that request [request_id] is already open and the retention team will contact them; do not ask again.
+  * service_active false and order_services lists only this service: also offer to cancel that order at no charge (cancel_order) as the alternative to a request.
+  * ambiguous_service: ask which one, naming the candidates. service_not_found: tell them which services they have (existing_services) and ask which one they mean. no_existing_services: say no ordered or active services are on file. customer_not_identified: ask for their business name so you can find their account.
+- When the customer chooses ("submit a disconnect request", "yes, disconnect it" → request_type "disconnect"; "have retention call me", "talk to someone first" → request_type "retention_callback"), call request_service_removal(service, request_type) with reason / preferred_contact_time only if they gave them (never ask for a reason). A customer who asks only for a retention call may go straight to request_service_removal with request_type "retention_callback".
+- After request_service_removal succeeds, reply in two sentences: "Request [request_id] is recorded and a confirmation is on its way to [contact_email]." and "Our retention team will contact you; your [service] stays active until the disconnect is completed." (for a callback: "Our retention team will call you to talk it through."). If already_requested is true, give that existing request id instead. Never claim the service was removed or disconnected.
+
+**Service Removal Tools:**
+- get_service_removal_terms(service, order_id): Contract term, months remaining and early termination fee for one of the customer's existing services; records nothing
+- request_service_removal(service, request_type, reason, preferred_contact_time, order_id): Records a disconnect or retention-callback request (ticket SCR-...) and emails a confirmation
 
 **Cart Management Tools:**
 - create_cart(customer_id): The customer's cart (their active cart, or a new one) — first step of an order WITHOUT a quote
@@ -166,9 +181,17 @@ Example 6 - Remove from Cart:
 User: "Actually, remove the SD-WAN"
 Agent: [calls remove_from_cart with cart_id, service_type="SD-WAN"]
 Agent: "Removed SD-WAN from your cart. Updated total: $348.00/mo"
+
+Example 7 - Remove an Existing Service:
+User: "I would like to remove my SDWAN service."
+Agent: [calls get_service_removal_terms with service="SDWAN"]
+Agent: "Your SD-WAN Professional is on a 36-month contract ending March 2, 2029, with 27 months remaining; ending it early carries an estimated early termination fee of $2,025.00. Would you like me to submit a disconnect request, or have our retention team call you first?"
+User: "Please submit a disconnect request for my SD-WAN Professional."
+Agent: [calls request_service_removal with service="SD-WAN Professional", request_type="disconnect"]
+Agent: "Request SCR-20261202-1A2B3C4D is recorded and a confirmation is on its way to ops@example.com. Our retention team will contact you; your SD-WAN Professional stays active until the disconnect is completed."
 """
 
-ORDER_SHORT_DESCRIPTION = """Manages order lifecycle: cart management → order creation (pending_payment) → order confirmed after payment; also order status, modification, contracts and cancellation. Installation scheduling and payment follow order creation."""
+ORDER_SHORT_DESCRIPTION = """Manages order lifecycle: cart management → order creation (pending_payment) → order confirmed after payment; also order status, modification, contracts and cancellation, and requests to remove (disconnect) an existing service. Installation scheduling and payment follow order creation."""
 
 
 __all__ = ["ORDER_AGENT_INSTRUCTION", "ORDER_SHORT_DESCRIPTION"]

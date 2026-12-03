@@ -48,7 +48,8 @@ DEDUP_WINDOW_MINUTES = 5
 DEFAULT_BATCH = 50
 #: Marketing notifications are email-only (no SMS without explicit opt-in).
 EMAIL_ONLY_TEMPLATES = {"abandoned_cart"}
-_REFERENCE_KEYS = ("quote_id", "cart_id", "order_id")
+#: First present key names the entity a message is about (a ticket before the order it concerns).
+_REFERENCE_KEYS = ("request_id", "quote_id", "cart_id", "order_id")
 
 
 def _metadata(row: dict) -> tuple[str, dict[str, Any]]:

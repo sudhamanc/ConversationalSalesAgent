@@ -17,6 +17,10 @@ from .order_tools import (
     generate_contract,
     cancel_order,
 )
+from .service_change_tools import (
+    get_service_removal_terms,
+    request_service_removal,
+)
 
 __all__ = [
     # Cart tools
@@ -32,4 +36,7 @@ __all__ = [
     "modify_order",
     "generate_contract",
     "cancel_order",
+    # Service removal tools
+    "get_service_removal_terms",
+    "request_service_removal",
 ]

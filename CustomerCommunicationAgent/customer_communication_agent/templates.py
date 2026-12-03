@@ -45,6 +45,11 @@ TEMPLATE_ARGS: dict[str, tuple[str, ...]] = {
     "escalation": ("order_id", "customer_name", "reason", "status"),
     # Enqueued by ServiceFulfillment dispatch_technician.
     "install_dispatched": ("order_id", "customer_name", "technician_name", "technician_phone"),
+    # Enqueued by OrderAgent request_service_removal (spec: agent-services "Removal requests are recorded").
+    "service_change_request": (
+        "request_id", "customer_name", "request_type", "product_name", "order_id", "service_active",
+        "term_months", "contract_end", "months_remaining", "early_termination_fee", "preferred_contact_time",
+    ),
     "generic": ("subject", "message", "customer_name"),
 }
 
@@ -438,6 +443,53 @@ Questions? Call 1-800-BUSINESS
     return subject, message
 
 
+def _service_change_request(a: Mapping[str, Any]) -> tuple[str, str]:
+    request_id = _text(a.get("request_id"), "N/A")
+    service = _text(a.get("product_name"), "your service")
+    callback = str(a.get("request_type") or "").lower() == "retention_callback"
+    kind = "Call from our retention team" if callback else "Disconnect request"
+    subject = f"We Received Your Request - {request_id}"
+    term = f"{a['term_months']} months" if a.get("term_months") not in (None, "") else "Not on file"
+    if a.get("service_active") is False:
+        fee = "None (the service is not active yet)"
+    elif a.get("early_termination_fee") in (None, ""):
+        fee = "To be confirmed by our retention team"
+    else:
+        fee = f"${_money(a.get('early_termination_fee'), '0.00')} (estimate: 50% of the remaining monthly charges)"
+    remaining = a.get("months_remaining")
+    lines = [
+        f"Request ID: {request_id}",
+        f"Request: {kind}",
+        f"Service: {service}",
+        f"Contract term: {term}",
+        f"Contract ends: {_text(a.get('contract_end'), 'Not on file')}",
+    ]
+    if remaining not in (None, ""):
+        lines.append(f"Months remaining: {remaining}")
+    lines.append(f"Early termination fee: {fee}")
+    if a.get("preferred_contact_time"):
+        lines.append(f"Preferred contact time: {a['preferred_contact_time']}")
+    next_step = (
+        "A member of our retention team will call you to talk through your options."
+        if callback
+        else "A member of our retention team will contact you to confirm the disconnect date and any final charges."
+    )
+    details = "\n".join(lines)
+    message = f"""Dear {_name(a)},
+
+We received your request about {service}.
+
+{RULE}
+{details}
+
+{next_step}
+Your service stays active until the disconnect is completed. Nothing changes on your account until then.
+
+Questions? Call 1-800-BUSINESS and quote your request ID.
+"""
+    return subject, message
+
+
 def _generic(a: Mapping[str, Any]) -> tuple[str, str]:
     subject = _text(a.get("subject"), "Update on Your Account")
     body = _text(a.get("message"), "")
@@ -471,6 +523,7 @@ TEMPLATES: dict[str, Callable[[Mapping[str, Any]], tuple[str, str]]] = {
     "order_cancelled": _order_cancelled,
     "escalation": _escalation,
     "install_dispatched": _install_dispatched,
+    "service_change_request": _service_change_request,
     "generic": _generic,
 }
 

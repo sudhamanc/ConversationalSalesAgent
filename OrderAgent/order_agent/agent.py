@@ -26,6 +26,7 @@ from .tools.order_tools import (
     modify_order,
     update_order_status,
 )
+from .tools.service_change_tools import get_service_removal_terms, request_service_removal
 
 AGENT_NAME = "order_agent"
 
@@ -52,6 +53,9 @@ def build_agent(model: Optional[str | BaseLlm] = None) -> Agent:
             modify_order,
             generate_contract,
             cancel_order,
+            # Removing an existing service (disconnect / retention callback request)
+            get_service_removal_terms,
+            request_service_removal,
         ],
         before_agent_callback=[import_forwarded_context],
         after_tool_callback=[export_context_delta],

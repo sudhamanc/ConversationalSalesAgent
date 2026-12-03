@@ -72,3 +72,17 @@ def test_cancelled_orders_are_ignored(pg_url):
     out = existing_services("CUST-ES")
     assert out["order_ids"] == ["ORD-ES-1"]
     assert out["product_ids"] == ["FIB-1G"] and out["term_months"] == 36
+
+
+def test_each_service_carries_its_order_date_and_term():
+    out = summarize_services([FIRST, SECOND])
+    fiber = out["services"][0]
+    sdwan = out["services"][-1]
+    assert (fiber["ordered_at"], fiber["term_months"]) == ("2026-11-30T06:13:22", 36)
+    assert (sdwan["ordered_at"], sdwan["term_months"]) == ("2026-11-30T06:19:09", 24)
+
+
+def test_service_change_request_is_a_notification_type():
+    from sales_common import notifications
+
+    assert "service_change_request" in notifications.NOTIFICATION_TYPES

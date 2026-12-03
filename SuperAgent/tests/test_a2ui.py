@@ -532,3 +532,61 @@ def test_ordered_quote_takes_no_more_plans():
 
     assert _offer_id({"offer_context": {"offer_id": "OFF-1"}}) == "OFF-1"
     assert _offer_id({"offer_context": {"offer_id": "OFF-1", "status": "ordered"}}) is None
+
+
+# --- removing an existing service (spec: generative-ui, removal terms and request cards)
+
+REMOVAL_TERMS = {
+    "success": True, "customer_id": "C1",
+    "service": {"product_id": "SDWAN-PRO", "product_name": "SD-WAN Pro", "monthly_price": 150.0,
+                "order_id": "ORD-2", "order_status": "fulfilled"},
+    "service_active": True, "monthly_price": 150.0, "term_months": 36, "contract_start": "2026-06-02",
+    "contract_end": "2029-06-02", "months_remaining": 30, "early_termination_fee": 2250.0,
+    "fee_policy": "Ending an active contract early incurs a fee.", "order_services": ["SD-WAN Pro"],
+    "request_types": ["disconnect", "retention_callback"],
+}
+REMOVAL_REQUEST = {**REMOVAL_TERMS, "request_id": "SCR-20261202-ABCD1234", "request_type": "disconnect",
+                   "status": "open", "contact_email": "ops@example.com", "email_notification_id": "NTF-1"}
+
+
+def test_removal_terms_card_states_the_fee_and_offers_both_choices():
+    surface = build_surface("get_service_removal_terms", REMOVAL_TERMS)
+    _assert_valid(surface)
+    assert surface["kind"] == "service_change"
+    text = _all_text(surface)
+    for expected in ("Remove SD-WAN Pro?", "$150.00", "36 months", "June 2, 2029", "Months remaining", "30",
+                     "$2,250.00 (estimate)"):
+        assert expected in text, expected
+    messages = [b["onClick"]["functionCall"]["args"]["message"] for b in _buttons(surface)]
+    assert [b["label"] for b in _buttons(surface)] == ["Submit disconnect request", "Have retention call me first"]
+    assert messages == ["Please submit a disconnect request for my SD-WAN Pro.",
+                        "Please have the retention team call me about my SD-WAN Pro first."]
+    assert all(b["onClick"]["functionCall"]["@call"] == SEND_FUNCTION for b in _buttons(surface))
+
+
+def test_removal_terms_card_with_an_open_request_has_no_buttons():
+    surface = build_surface("get_service_removal_terms",
+                            {**REMOVAL_TERMS, "open_request": {"request_id": "SCR-OLD", "status": "open"}})
+    _assert_valid(surface)
+    assert not _buttons(surface) and "SCR-OLD" in _all_text(surface)
+
+
+def test_removal_terms_before_activation_show_no_fee():
+    surface = build_surface("get_service_removal_terms",
+                            {**REMOVAL_TERMS, "service_active": False, "early_termination_fee": 0.0})
+    assert "None (not active yet)" in _all_text(surface)
+
+
+def test_removal_request_card_is_keyed_on_the_ticket():
+    surface = build_surface("request_service_removal", REMOVAL_REQUEST)
+    _assert_valid(surface)
+    assert surface["kind"] == "service_change"
+    assert surface["surface_id"] == "service-request-SCR-20261202-ABCD1234"
+    text = _all_text(surface)
+    assert "Request SCR-20261202-ABCD1234" in text and "ops@example.com" in text and "Disconnect" in text
+    assert not _buttons(surface)
+
+
+def test_removal_errors_get_no_card():
+    for tool in ("get_service_removal_terms", "request_service_removal"):
+        assert build_surface(tool, {"success": False, "error": "ambiguous_service", "candidates": []}) is None

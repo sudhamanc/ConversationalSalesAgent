@@ -6,6 +6,7 @@ from super_agent.workflow import (
     gate_dispatch,
     is_general_product_question,
     is_pure_greeting,
+    is_service_removal_request,
     names_a_plan,
     location_known,
     normalize_target,
@@ -412,3 +413,58 @@ def test_stored_coverage_note_for_the_checked_zip_only():
     assert stored_coverage_note({"customer_context": CUSTOMER}, "is service available?") is None
     routed, outbound, _ = gate_dispatch(state, "serviceability_agent", "is service available?")
     assert routed == "serviceability_agent" and "already checked" in outbound
+
+
+# --- removing an existing service (spec: conversation-orchestration, removal requests reach the order agent)
+
+REMOVE_Q = "I would like to remove my SDWAN service."
+
+
+def test_removal_requests_are_recognized():
+    for message in (REMOVE_Q, "Please disconnect our voice service", "cancel my fiber service",
+                    "terminate our SD-WAN contract", "I want to get rid of my mobile lines",
+                    "Please remove the SD-WAN from my account"):
+        assert is_service_removal_request(message), message
+    for message in ("cancel my order", "cancel our order ORD-1", "Please remove the SD-WAN from my cart",
+                    "cancel my installation appointment", "remove my payment card", "cancel my quote",
+                    "Actually, remove the SD-WAN", "What is your cancellation policy?", ""):
+        assert not is_service_removal_request(message), message
+
+
+def test_identified_customer_removal_skips_the_location_gate():
+    state = {"customer_context": {"customer_id": "C1", "company_name": "Crane"}}  # no address on file
+    assert gate_dispatch(state, "order_agent", REMOVE_Q) == ("order_agent", REMOVE_Q, {})
+    stale = {**state, PENDING_KEY: {"target": "product_agent", "message": "x"}}
+    assert gate_dispatch(stale, "order_agent", REMOVE_Q)[2] == {PENDING_KEY: None}
+
+
+def test_unidentified_removal_goes_to_discovery_to_find_the_account():
+    routed, outbound, extra = gate_dispatch({}, "order_agent", REMOVE_Q)
+    assert routed == "discovery_agent"
+    assert outbound.startswith(REMOVE_Q) and "business name" in outbound and "plans and pricing" not in outbound
+    assert extra == {PENDING_KEY: {"target": "order_agent", "message": REMOVE_Q, "kind": "service_removal"}}
+
+
+def test_removal_resumes_with_order_once_discovery_identifies_the_customer():
+    pending = {PENDING_KEY: {"target": "order_agent", "message": REMOVE_Q, "kind": "service_removal"}}
+    assert evaluate_handoff(pending, "discovery_agent", 0) is None  # still unknown: discovery asked
+    state = {**pending, "customer_context": CUSTOMER}  # ZIP not checked: no coverage check first
+    h = evaluate_handoff(state, "discovery_agent", 0)
+    assert h.target == "order_agent" and REMOVE_Q in h.message and "get_service_removal_terms" in h.message
+    assert h.clear_keys == (PENDING_KEY,)
+    returning = {**state, "returning_customer_context": {"customer_id": "C1"}}  # first identified this turn
+    assert evaluate_handoff(returning, "discovery_agent", 0).target == "order_agent"
+
+
+def test_removal_request_never_resumes_after_a_coverage_check():
+    state = {"customer_context": CUSTOMER, "serviceability_context": SVC,
+             PENDING_KEY: {"target": "order_agent", "message": REMOVE_Q, "kind": "service_removal"}}
+    assert evaluate_handoff(state, "serviceability_agent", 1) is None
+
+
+def test_router_sends_removal_to_order_and_policy_questions_to_faq():
+    from super_agent.prompts import ROUTER_INSTRUCTION
+
+    assert "remove my SD-WAN service" in ROUTER_INSTRUCTION
+    assert "I would like to remove my SDWAN service" in ROUTER_INSTRUCTION
+    assert "early termination fee?\") -> faq_agent" in ROUTER_INSTRUCTION

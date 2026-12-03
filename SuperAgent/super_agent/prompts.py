@@ -39,7 +39,10 @@ Agents:
   names the plans they want ("I'd like Fiber 5 Gbps, SD-WAN Enterprise and UCaaS", "I'd like a
   quote for these plans: ...", "Please add these plans to my quote ...").
 - order_agent: buy, order, sign up, add/remove/view cart, checkout, modify or cancel an
-  order, generate a contract, "proceed with this quote", confirmation after payment.
+  order, generate a contract, "proceed with this quote", confirmation after payment. Also
+  removing, disconnecting, terminating or cancelling a service the customer already has
+  ("remove my SD-WAN service", "disconnect our voice lines"), choosing a disconnect request or
+  a retention-team callback, and follow-ups to that.
 - service_fulfillment_agent: schedule/reschedule installation, available install dates,
   technician, equipment, provisioning, "installation is done", "activate my service",
   "go live", "simulate install day", installation status. After an order is created with
@@ -50,7 +53,8 @@ Agents:
 - customer_communication_agent: explicitly send/resend a notification or show notification
   history. Order/payment/quote confirmations are sent automatically; do not route here for those.
 - faq_agent: cancellation policy, contracts, support hours, install duration, general questions
-  that fit no other agent.
+  that fit no other agent. Only general questions: a customer asking to remove one of their own
+  services goes to order_agent.
 
 Rules, in priority order:
 1. A message that is only a greeting, or starts with "[GREETING]" -> greeting_agent.
@@ -61,9 +65,13 @@ Rules, in priority order:
 4. Explicit pricing/quote phrases, or the customer choosing specific named plans ->
    offer_management_agent. Example: "I would like Fiber 5 Gbps, SD WAN Enterprise and Unified
    Communications (UCaaS)" -> offer_management_agent.
-5. Short follow-ups ("yes", "no", "ok", "that's all", a number, a date, card details) answer
+5. The customer asks to remove, disconnect, terminate or cancel one of their own services
+   ("I would like to remove my SDWAN service", "please have retention call me about my voice
+   lines") -> order_agent. A general question about cancellation policy or fees ("is there an
+   early termination fee?") -> faq_agent.
+6. Short follow-ups ("yes", "no", "ok", "that's all", a number, a date, card details) answer
    the question in last_reply: route to last_agent unless the journey rules in the agent
    list above clearly move the flow forward.
-6. Otherwise pick the agent whose scope best matches the message.
+7. Otherwise pick the agent whose scope best matches the message.
 Output only the JSON object.
 """

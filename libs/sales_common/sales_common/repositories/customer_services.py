@@ -38,7 +38,8 @@ def summarize_services(orders: Iterable[dict], lines_by_order: Optional[dict[str
     """Aggregate order rows (with the joined quote columns) into the existing-services view.
 
     ``orders`` rows carry ``order_id``, ``status``, ``total_amount``, ``created_at`` and,
-    for orders made from a quote, ``items_json`` and ``term_months``. ``lines_by_order``
+    for orders made from a quote, ``items_json`` and ``term_months``. Each service carries
+    its order's ``ordered_at`` (``created_at``) and ``term_months`` (the contract of that order). ``lines_by_order``
     holds the ``order_items`` rows of orders without quote items.
     """
     lines_by_order = lines_by_order or {}
@@ -48,6 +49,8 @@ def summarize_services(orders: Iterable[dict], lines_by_order: Optional[dict[str
     for order in sorted(orders, key=lambda o: str(o.get("created_at") or "")):
         order_id = order.get("order_id")
         status = order.get("status")
+        ordered_at = str(order.get("created_at") or "") or None
+        order_term = int(order["term_months"]) if order.get("term_months") else None
         items = _quote_items(order.get("items_json"))
         if items:
             for item in items:
@@ -58,9 +61,11 @@ def summarize_services(orders: Iterable[dict], lines_by_order: Optional[dict[str
                     "monthly_price": _money(item.get("final_price", item.get("price"))),
                     "order_id": order_id,
                     "order_status": status,
+                    "ordered_at": ordered_at,
+                    "term_months": order_term,
                 })
-            if order.get("term_months"):
-                term_months = int(order["term_months"])
+            if order_term:
+                term_months = order_term
         else:
             for line in lines_by_order.get(order_id, []):
                 services.append({
@@ -70,6 +75,8 @@ def summarize_services(orders: Iterable[dict], lines_by_order: Optional[dict[str
                     "monthly_price": _money(line.get("subtotal", line.get("price"))),
                     "order_id": order_id,
                     "order_status": status,
+                    "ordered_at": ordered_at,
+                    "term_months": order_term,
                 })
         monthly_total += _money(order.get("total_amount"))
     return {

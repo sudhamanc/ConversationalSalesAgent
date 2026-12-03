@@ -9,8 +9,8 @@ message, so a click becomes the customer's next chat turn.
 
 ``build_surface(tool, response, state)`` returns
 ``{"surface_id", "kind", "operations"}`` or ``None``. ``kind`` (quote,
-serviceability, products, cart, order, scheduling, payment, contact) lets the UI skip
-the legacy card of the same kind.
+serviceability, products, cart, order, scheduling, payment, contact, service_change) lets
+the UI skip the legacy card of the same kind.
 """
 
 from __future__ import annotations
@@ -41,6 +41,9 @@ SLOT_TOOLS = frozenset({"check_availability"})
 SCHEDULED_TOOLS = frozenset({"schedule_installation"})
 PAYMENT_METHOD_TOOLS = frozenset({"get_payment_methods"})
 PAYMENT_TOOLS = frozenset({"process_payment"})
+#: Removing an existing service (spec: generative-ui, removal terms and request cards).
+REMOVAL_TERMS_TOOLS = frozenset({"get_service_removal_terms"})
+REMOVAL_REQUEST_TOOLS = frozenset({"request_service_removal"})
 #: Most plans in one plan picker (the whole catalog has 16).
 MAX_PRODUCTS = 16
 MAX_SLOTS = 10
@@ -551,6 +554,81 @@ def _order(data: dict, state: State) -> Optional[_Surface]:
     return s.card(children)
 
 
+# --- removing an existing service --------------------------------------------
+
+
+def _fee_text(data: dict) -> str:
+    if data.get("service_active") is False:
+        return "None (not active yet)"
+    if data.get("early_termination_fee") is None:
+        return "Confirmed by our retention team"
+    return _money(data["early_termination_fee"]) + " (estimate)"
+
+
+def _term_rows(s: _Surface, data: dict) -> list[str]:
+    rows = []
+    if data.get("monthly_price") is not None:
+        rows.append(s.label_value("Monthly price", _money(data["monthly_price"])))
+    if data.get("term_months"):
+        rows.append(s.label_value("Contract term", f"{_num(data['term_months'])} months"))
+    end = _date(data.get("contract_end"))
+    if end:
+        rows.append(s.label_value("Contract ends", _long_date(end)))
+    if data.get("months_remaining") is not None:
+        rows.append(s.label_value("Months remaining", _num(data["months_remaining"])))
+    rows.append(s.label_value("Early termination fee", _fee_text(data)))
+    return rows
+
+
+def _service_name(data: dict) -> str:
+    service = data.get("service") if isinstance(data.get("service"), dict) else {}
+    return str(service.get("product_name") or service.get("product_id") or "")
+
+
+def _removal_terms(data: dict, state: State) -> Optional[_Surface]:
+    name = _service_name(data)
+    if not name:
+        return None
+    s = _Surface()
+    children = [s.title(f"Remove {name}?"), *_term_rows(s, data)]
+    if data.get("fee_policy"):
+        children.append(s.caption(str(data["fee_policy"])))
+    open_request = data.get("open_request") if isinstance(data.get("open_request"), dict) else None
+    if open_request and open_request.get("request_id"):
+        children.append(s.text(
+            f"Request {open_request['request_id']} for this service is already open; our retention team will "
+            "contact you.", color="secondary"))
+        return s.card(children)
+    children.append(s.buttons([
+        ("Submit disconnect request", f"Please submit a disconnect request for my {name}."),
+        ("Have retention call me first", f"Please have the retention team call me about my {name} first."),
+    ]))
+    return s.card(children)
+
+
+def _removal_request(data: dict, state: State) -> Optional[_Surface]:
+    request_id = data.get("request_id")
+    name = _service_name(data)
+    if not request_id or not name:
+        return None
+    s = _Surface()
+    callback = data.get("request_type") == "retention_callback"
+    status = str(data.get("status") or "open").replace("_", " ").capitalize()
+    children = [
+        s.title_badge("Request received", status, "info"),
+        s.caption(f"Request {request_id}"),
+        s.label_value("Request", "Call from our retention team" if callback else "Disconnect"),
+        s.label_value("Service", name),
+        s.label_value("Early termination fee", _fee_text(data)),
+    ]
+    if data.get("contact_email"):
+        children.append(s.label_value("Confirmation sent to", str(data["contact_email"])))
+    children.append(s.text(
+        "Our retention team will contact you. Your service stays active until the disconnect is completed.",
+        color="secondary"))
+    return s.card(children)
+
+
 # --- installation -----------------------------------------------------------
 
 
@@ -725,6 +803,8 @@ _BUILDERS: dict[str, tuple[str, Callable[[dict, State], Optional[_Surface]]]] = 
     **{t: ("scheduling", _scheduled) for t in SCHEDULED_TOOLS},
     **{t: ("payment", _payment_methods) for t in PAYMENT_METHOD_TOOLS},
     **{t: ("payment", _receipt) for t in PAYMENT_TOOLS},
+    **{t: ("service_change", _removal_terms) for t in REMOVAL_TERMS_TOOLS},
+    **{t: ("service_change", _removal_request) for t in REMOVAL_REQUEST_TOOLS},
 }
 
 SURFACE_TOOLS = frozenset(_BUILDERS)
@@ -735,6 +815,7 @@ _ENTITY_KEYS = (
     (QUOTE_TOOLS, ("quote",), "offer_id", "quote"),
     (CART_TOOLS, ("cart",), "cart_id", "cart"),
     (ORDER_TOOLS, ("order",), "order_id", "order"),
+    (REMOVAL_REQUEST_TOOLS, (), "request_id", "service-request"),
 )
 
 

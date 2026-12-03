@@ -12,7 +12,9 @@ for deterministic handoffs)::
 
 ``dispatch`` sends product/offer/order turns to discovery while no service location
 is known and records ``pending_request``; the request resumes after a serviceable
-coverage check.
+coverage check. A request to remove an existing service skips that gate; before the
+customer is identified it waits in ``pending_request`` (``kind: service_removal``) and
+resumes with order_agent once discovery has found the customer.
 
 State written here (session scope unless noted):
     turn_user_message, handoff_hops, last_agent, last_reply, transcript, pending_request,
@@ -102,6 +104,24 @@ LOCATION_NOTE = (
     "the address is checked.]"
 )
 
+#: A request to remove one of the customer's own services ("remove my SD-WAN service",
+#: "disconnect our voice lines"); not an order, cart, quote, appointment or payment.
+_REMOVAL_RE = re.compile(
+    r"\b(?:remove|disconnect|terminate|cancel|discontinue|drop|end|stop|get rid of)\b"
+    r"(?:\s+[\w-]+){0,3}?\s+(?:my|our)\s+"
+    r"(?!(?:[\w-]+\s+){0,2}?(?:order|orders|cart|quote|quotes|appointment|installation|install|payment|"
+    r"payments|card)\b)[\w-]+",
+    re.IGNORECASE,
+)
+REMOVAL_KIND = "service_removal"
+
+REMOVAL_NOTE = (
+    "[Gateway note: the customer wants to change a service they already have, but we do not know which "
+    "business they are yet. Do not answer the request above yet. In one short message, ask for their "
+    "business name and the service address on their account so you can find it. Their request is "
+    "answered automatically once their account is found.]"
+)
+
 _GREETINGS = frozenset(
     {
         "hi", "hello", "hey", "howdy", "greetings", "hiya", "yo",
@@ -185,6 +205,12 @@ def is_general_product_question(message: str) -> bool:
 def names_a_plan(message: str) -> bool:
     """True when the message names a specific plan (product id or plan name)."""
     return bool(_PLAN_RE.search(message or ""))
+
+
+def is_service_removal_request(message: str) -> bool:
+    """True when the customer asks to remove one of their own services (spec: conversation-orchestration,
+    removal requests reach the order agent). "cancel my order" or "remove from my cart" is not one."""
+    return bool(_REMOVAL_RE.search(message or ""))
 
 
 def location_known(state: Mapping[str, Any]) -> bool:
@@ -275,6 +301,8 @@ def _resume_pending(state: Mapping[str, Any]) -> Optional[Handoff]:
     svc = state.get("serviceability_context") or {}
     if not isinstance(pending, Mapping) or pending.get("target") not in RESUMABLE_AGENTS or not svc.get("is_serviceable"):
         return None
+    if pending.get("kind") == REMOVAL_KIND:
+        return None  # waits for the customer, not for a location (_resume_removal)
     request = pending.get("message") or ""
     if pending["target"] in {"offer_management_agent", "order_agent"} and not names_a_plan(request):
         # No plan named: show the plans to choose from rather than quoting one the customer did not pick.
@@ -297,6 +325,23 @@ def _resume_pending(state: Mapping[str, Any]) -> Optional[Handoff]:
     )
 
 
+def _resume_removal(state: Mapping[str, Any]) -> Optional[Handoff]:
+    """Handoff to order_agent for a removal request that waited for the customer to be identified."""
+    pending = state.get(PENDING_KEY)
+    customer = state.get("customer_context") or {}
+    if not isinstance(pending, Mapping) or pending.get("kind") != REMOVAL_KIND or not customer.get("customer_id"):
+        return None
+    company = customer.get("company_name") or "the customer"
+    return Handoff(
+        target=pending.get("target") or "order_agent",
+        message=(
+            f"The customer asked earlier: \"{pending.get('message') or ''}\". They are now identified as "
+            f"{company} ({customer['customer_id']}). Answer that request now: call get_service_removal_terms."
+        ),
+        clear_keys=(PENDING_KEY,),
+    )
+
+
 def evaluate_handoff(state: Mapping[str, Any], last_agent: str, hops: int) -> Optional[Handoff]:
     """Deterministic handoff rules (see spec conversation-orchestration)."""
     if hops >= MAX_HANDOFF_HOPS:
@@ -313,6 +358,12 @@ def evaluate_handoff(state: Mapping[str, Any], last_agent: str, hops: int) -> Op
                 ),
                 clear_keys=("order_waiting_for_contact",),
             )
+
+    if last_agent == "discovery_agent":
+        # A removal request needs the customer, not a coverage check.
+        removal = _resume_removal(state)
+        if removal:
+            return removal
 
     if last_agent == "discovery_agent" and not unacknowledged_returning_customer(state):
         customer = state.get("customer_context") or {}
@@ -476,6 +527,16 @@ def gate_dispatch(state: Mapping[str, Any], target: str, message: str) -> tuple[
     is kept as ``pending_request`` to resume after the coverage check. General
     product questions (``is_general_product_question``) go straight to product_agent.
     """
+    if target == "order_agent" and is_service_removal_request(message):
+        # Removing an existing service needs the customer's account, not a service location.
+        if not (state.get("customer_context") or {}).get("customer_id"):
+            logger.info("Removal request before the customer is identified: discovery first")
+            return (
+                "discovery_agent",
+                f"{message}\n\n{REMOVAL_NOTE}",
+                {PENDING_KEY: {"target": target, "message": message, "kind": REMOVAL_KIND}},
+            )
+        return target, message, ({PENDING_KEY: None} if state.get(PENDING_KEY) else {})
     if target in LOCATION_GATED_AGENTS and not location_known(state):
         if target == "product_agent" and is_general_product_question(message):
             return target, message, {}  # same answer everywhere; any pending request stays

@@ -10,7 +10,7 @@
 
 ## Purpose
 
-The Order Agent manages the **cart-to-order lifecycle**: cart creation, order placement, contract generation, order modification, status updates and cancellation. Installation scheduling and payment are separate services; the gateway workflow routes the customer to them (this agent only tells the customer the next step).
+The Order Agent manages the **cart-to-order lifecycle**: cart creation, order placement, contract generation, order modification, status updates and cancellation. It also takes requests to remove a service the customer already has (the "D" of MACD): it states the contract term and early termination fee, then records a disconnect or retention-callback request (ticket `SCR-…` + email); the retention team works the ticket, and no order or service is changed. Installation scheduling and payment are separate services; the gateway workflow routes the customer to them (this agent only tells the customer the next step).
 
 ---
 
@@ -25,7 +25,7 @@ The Order Agent manages the **cart-to-order lifecycle**: cart creation, order pl
 | **Instructions** | `static_instruction` = `ORDER_AGENT_INSTRUCTION`; `instruction` = `JOURNEY_CONTEXT_INSTRUCTION` |
 | **Callbacks** | `before_agent_callback=[import_forwarded_context]`, `after_tool_callback=[export_context_delta]` |
 | **Temperature** | 0.0 (deterministic) · max 2048 output tokens (`generate_config`) |
-| **Database** | PostgreSQL (`DATABASE_URL`) → `carts`, `cart_items`, `orders`, `order_items` via `sales_common.db` |
+| **Database** | PostgreSQL (`DATABASE_URL`) → `carts`, `cart_items`, `orders`, `order_items`, `service_change_requests` via `sales_common.db` |
 
 ### Component Structure
 
@@ -41,7 +41,8 @@ OrderAgent/
 │   ├── models/                     # Order / OrderStatus
 │   ├── tools/
 │   │   ├── cart_tools.py           # cart CRUD
-│   │   └── order_tools.py          # order lifecycle + contract
+│   │   ├── order_tools.py          # order lifecycle + contract
+│   │   └── service_change_tools.py # removing an existing service: terms + request
 │   └── utils/database.py           # carts/orders persistence (sales_common.db)
 └── tests/                          # cart->order flow (Postgres) + ScriptLlm agent test
 ```
@@ -56,12 +57,13 @@ Persistence is PostgreSQL only (see `db/README.md`).
 | `cart_items` | Items in cart | id (identity PK), cart_id (FK), service_type, price, quantity, subtotal |
 | `orders` | Placed orders | order_id (PK), customer_id, offer_id (FK → quotes), status, total_amount |
 | `order_items` | Items in order | id (identity PK), order_id (FK), service_type, price, quantity, subtotal |
+| `service_change_requests` | Disconnect / retention-callback requests for existing services (migration 007) | request_id (PK, `SCR-…`), customer_id, order_id, product_id, product_name, request_type, status, early_termination_fee, notification_id |
 
 Schema lives in `db/migrations/001_sales_schema.sql`; the agent never creates tables. Writes use `INSERT ... ON CONFLICT DO UPDATE` and replace item rows.
 
 ---
 
-## Tools (11 functions)
+## Tools (13 functions)
 
 | Tool | Signature | Tables | Purpose |
 |------|-----------|--------|---------|
@@ -76,6 +78,8 @@ Schema lives in `db/migrations/001_sales_schema.sql`; the agent never creates ta
 | `modify_order` | `(order_id, service_type, price)` | `orders`, `order_items` | Change a draft/pending order |
 | `generate_contract` | `(order_id)` | SELECT | Contract summary |
 | `cancel_order` | `(order_id, reason)` | `orders` | Cancel |
+| `get_service_removal_terms` | `(service, order_id)` | SELECT | Finds one of the customer's existing services (`existing_services`) and returns its term, contract end, months remaining and early termination fee (50% of the remaining monthly charges when active, 0 before activation); errors `customer_not_identified`, `no_existing_services`, `service_not_found`, `ambiguous_service` |
+| `request_service_removal` | `(service, request_type, reason, preferred_contact_time, order_id)` | `service_change_requests`, `notifications` | Records a `disconnect` or `retention_callback` request (`SCR-…`, status open) and enqueues the `service_change_request` email in one transaction; an open request for the same service is returned (`already_requested`); never changes an order |
 
 Cart tool responses: `{success, cart_id, cart: {cart_id, customer_id, items[{service_type, price, quantity, subtotal}], total_amount, status, created_at, updated_at, expires_at}, message}`.
 

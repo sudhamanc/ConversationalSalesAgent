@@ -39,6 +39,7 @@ NOTIFICATION_TYPES = {
     "order_cancelled",
     "escalation",
     "install_dispatched",
+    "service_change_request",
 }
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
